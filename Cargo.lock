@@ -1175,7 +1175,7 @@ dependencies = [
 
 [[package]]
 name = "shiyi-cli"
-version = "0.1.0"
+version = "0.1.0-pre"
 dependencies = [
  "clap",
  "serde",
@@ -1187,7 +1187,7 @@ dependencies = [
 
 [[package]]
 name = "shiyi-client"
-version = "0.1.0"
+version = "0.1.0-pre"
 dependencies = [
  "reqwest",
  "serde",
@@ -1202,7 +1202,7 @@ dependencies = [
 
 [[package]]
 name = "shiyi-core"
-version = "0.1.0"
+version = "0.1.0-pre"
 dependencies = [
  "rusqlite",
  "serde",
@@ -1215,7 +1215,7 @@ dependencies = [
 
 [[package]]
 name = "shiyi-hook-gw"
-version = "0.1.0"
+version = "0.1.0-pre"
 dependencies = [
  "serde",
  "serde_json",
@@ -1227,7 +1227,7 @@ dependencies = [
 
 [[package]]
 name = "shiyid"
-version = "0.1.0"
+version = "0.1.0-pre"
 dependencies = [
  "axum",
  "base64 0.22.1",
