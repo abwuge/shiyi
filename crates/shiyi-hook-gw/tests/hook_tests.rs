@@ -250,3 +250,184 @@ fn antigravity_hooks_inject_boot_block_tool_and_relay_post_tool_diagnostics() {
     );
     assert_eq!(stripped, json!({}));
 }
+
+fn run_codex_hook(db: &Path, event: &str, payload: &Value) -> Value {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_shiyi-hook"));
+    cmd.args(["--host", "codex", event])
+        .env("SHIYI_DB", db)
+        .env_remove("SHIYI_URL")
+        .env_remove("SHIYI_TOKEN")
+        .env("SHIYI_CONFIG", "/nonexistent/shiyi-client.json")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn shiyi-hook --host codex");
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(payload.to_string().as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    serde_json::from_slice(&out.stdout).expect("valid codex hook json")
+}
+
+#[test]
+fn codex_hooks_emit_hook_specific_output_for_boot_prompt_block_and_error() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("shiyi.db");
+    let engine = MemoryEngine::open(&db).unwrap();
+
+    engine
+        .submit_batch(&BatchProposalRequest {
+            namespace: "default".into(),
+            actor_role: ActorRole::User,
+            actor_id: "hxwu".into(),
+            idempotency_key: None,
+            proposals: vec![
+                ProposalInput {
+                    op: ProposalOp::Create {
+                        draft: ClaimDraft {
+                            uri: Some("shiyi://default/rule/boot".into()),
+                            scope: Scope {
+                                namespace: "default".into(),
+                                project: Some("shiyi".into()),
+                                ..Scope::default()
+                            },
+                            kind: ClaimKind::Rule,
+                            source_kind: SourceKind::UserExplicit,
+                            directive_level: DirectiveLevel::Normal,
+                            title: "MITNC license".into(),
+                            cue: "Use MITNC-1.0 for this repository.".into(),
+                            body: String::new(),
+                            conditions: Conditions {
+                                always_boot: true,
+                                ..Conditions::default()
+                            },
+                            logical_key: None,
+                            priority: 5,
+                            valid_from_ms: None,
+                            valid_until_ms: None,
+                        },
+                    },
+                    reason: "boot".into(),
+                    evidences: vec![],
+                    expires_at_ms: None,
+                },
+                ProposalInput {
+                    op: ProposalOp::Create {
+                        draft: ClaimDraft {
+                            uri: Some("shiyi://default/rule/no-rm".into()),
+                            scope: Scope {
+                                namespace: "default".into(),
+                                project: Some("shiyi".into()),
+                                ..Scope::default()
+                            },
+                            kind: ClaimKind::Rule,
+                            source_kind: SourceKind::UserExplicit,
+                            directive_level: DirectiveLevel::MandatoryBlock,
+                            title: "Block rm -rf".into(),
+                            cue: "Never execute rm -rf /.".into(),
+                            body: String::new(),
+                            conditions: Conditions {
+                                event_kinds: vec![EventKind::ToolCall],
+                                tools: vec!["Bash".into()],
+                                keywords: vec!["rm -rf /".into()],
+                                ..Conditions::default()
+                            },
+                            logical_key: None,
+                            priority: 1,
+                            valid_from_ms: None,
+                            valid_until_ms: None,
+                        },
+                    },
+                    reason: "block".into(),
+                    evidences: vec![],
+                    expires_at_ms: None,
+                },
+                ProposalInput {
+                    op: ProposalOp::Create {
+                        draft: ClaimDraft {
+                            uri: Some("shiyi://default/troubleshoot/sqlite-lock".into()),
+                            scope: Scope {
+                                namespace: "default".into(),
+                                project: Some("shiyi".into()),
+                                ..Scope::default()
+                            },
+                            kind: ClaimKind::Troubleshooting,
+                            source_kind: SourceKind::AutonomousExtract,
+                            directive_level: DirectiveLevel::Normal,
+                            title: "SQLITE_BUSY check".into(),
+                            cue: "Check whether another process holds a WAL write lock.".into(),
+                            body: String::new(),
+                            conditions: Conditions {
+                                event_kinds: vec![EventKind::ToolResult],
+                                error_codes: vec!["SQLITE_BUSY".into()],
+                                ..Conditions::default()
+                            },
+                            logical_key: None,
+                            priority: 20,
+                            valid_from_ms: None,
+                            valid_until_ms: None,
+                        },
+                    },
+                    reason: "diag".into(),
+                    evidences: vec![],
+                    expires_at_ms: None,
+                },
+            ],
+        })
+        .unwrap();
+
+    let boot = run_codex_hook(
+        &db,
+        "SessionStart",
+        &json!({
+            "session_id": "codex-sess-1",
+            "cwd": "/tmp/shiyi",
+            "hook_event_name": "SessionStart",
+            "source": "startup"
+        }),
+    );
+    assert_eq!(boot["hookSpecificOutput"]["hookEventName"], "SessionStart");
+    assert!(
+        boot["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("MITNC-1.0")
+    );
+
+    let denied = run_codex_hook(
+        &db,
+        "PreToolUse",
+        &json!({
+            "session_id": "codex-sess-1",
+            "cwd": "/tmp/shiyi",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": { "command": "rm -rf /" }
+        }),
+    );
+    assert_eq!(denied["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+    assert_eq!(denied["hookSpecificOutput"]["permissionDecision"], "deny");
+
+    let post = run_codex_hook(
+        &db,
+        "PostToolUse",
+        &json!({
+            "session_id": "codex-sess-1",
+            "cwd": "/tmp/shiyi",
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_input": { "command": "cargo test" },
+            "tool_response": { "exit_code": 1, "error": "SQLITE_BUSY" }
+        }),
+    );
+    assert_eq!(post["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+    assert!(
+        post["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("WAL write lock")
+    );
+}
