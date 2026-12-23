@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::{Connection, params};
 
 use crate::{
-    text::{build_fts_query, cosine_i8, estimate_tokens, glob_match, now_ms},
+    text::{
+        build_fts_query, cosine_i8, estimate_tokens, extract_search_tokens, glob_match, now_ms,
+    },
     types::{
         Claim, ClaimKind, ClaimStatus, Conditions, ContextAction, ContextPlan, CoreExplainEntry,
         CoreExplainReport, DEFAULT_L0_TOKEN_BUDGET, DEFAULT_TOTAL_TOKEN_BUDGET, DirectiveLevel,
@@ -430,6 +432,7 @@ pub fn resolve_plan(
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
+        let q_tokens = extract_search_tokens(&query_text);
         for (claim, bm25_raw) in rows {
             if seen_ids.contains(&claim.id) || candidate_id_set.contains(&claim.id) {
                 continue;
@@ -438,7 +441,22 @@ pub fn resolve_plan(
             if !ok {
                 continue;
             }
-            let lex_score = 1.0 / (1.0 + bm25_raw.abs());
+            // SQLite FTS5 bm25() returns negative scores where more negative = stronger match.
+            let mag = (-bm25_raw).max(0.0);
+            let lex_score = mag / (mag + 4.0);
+            if event.kind == EventKind::UserMessage {
+                let hay = format!("{} {}", claim.title, claim.cue).to_ascii_lowercase();
+                let hits = q_tokens
+                    .iter()
+                    .filter(|t| t.len() >= 2 && hay.contains(t.as_str()))
+                    .count();
+                let strong_enough = mag >= 6.0
+                    || (hits >= 2 && mag >= 2.5)
+                    || (hits >= 1 && (mag >= 4.0 || q_tokens.len() <= 2));
+                if !strong_enough {
+                    continue;
+                }
+            }
             let total_score = 0.65 * lex_score
                 + f32::from(claim.scope.specificity()) * 0.05
                 + (100 - claim.priority.clamp(0, 100)) as f32 * 0.002;
