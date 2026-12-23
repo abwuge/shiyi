@@ -1,0 +1,62 @@
+{
+  "description": "Shiyi (拾遗) proactive memory hooks for OpenAI Codex",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "shiyi-hook --host codex SessionStart",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "shiyi-hook --host codex UserPromptSubmit",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "shiyi-hook --host codex PreToolUse",
+            "timeout": 5,
+            "includeWorkspaceRoots": true
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "shiyi-hook --host codex PostToolUse",
+            "timeout": 5,
+            "includeWorkspaceRoots": true
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "shiyi-hook --host codex Stop",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
