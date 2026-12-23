@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Authorize Shiyi Memory</title>
+<style>
+:root { color-scheme: light dark; font: 15px/1.5 system-ui, -apple-system, sans-serif; }
+body { margin: 0; padding: 2rem 1rem; display: grid; place-items: start center; }
+main { width: 100%; max-width: 26rem; margin-top: 8vh; padding: 1.5rem; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: 10px; }
+h1 { margin: 0 0 0.5rem; font-size: 1.25rem; }
+p { margin: 0 0 1rem; opacity: 0.85; }
+.meta { font-size: 0.85rem; margin-bottom: 1rem; padding: 0.65rem 0.75rem; border-radius: 6px; background: color-mix(in srgb, currentColor 6%, transparent); word-break: break-all; }
+.scope { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px; border: 1px solid color-mix(in srgb, currentColor 25%, transparent); font-size: 0.8rem; margin-top: 0.25rem; }
+label { display: block; font-weight: 600; margin-bottom: 0.35rem; }
+input[type="password"] { width: 100%; box-sizing: border-box; padding: 0.55rem 0.65rem; font: inherit; border-radius: 6px; border: 1px solid color-mix(in srgb, currentColor 30%, transparent); background: transparent; color: inherit; margin-bottom: 1rem; }
+.actions { display: flex; gap: 0.5rem; }
+button { font: inherit; padding: 0.5rem 0.9rem; border-radius: 6px; cursor: pointer; border: 1px solid color-mix(in srgb, currentColor 30%, transparent); background: transparent; color: inherit; }
+button.primary { background: currentColor; color: Canvas; font-weight: 600; }
+.error { color: #c62828; font-size: 0.9rem; margin-top: 0.85rem; }
+@media (prefers-color-scheme: dark) { .error { color: #ff8a80; } }
+</style>
+</head>
+<body>
+<main>
+<h1>Authorize Shiyi Memory</h1>
+<p>Grant this client access to read, resolve, propose, explain, and undo memories on this server.</p>
+<div class="meta">
+  <div><strong>Redirect:</strong> {{REDIRECT_URI}}</div>
+  <div><span class="scope">{{SCOPE}}</span></div>
+</div>
+<form method="post" action="/oauth/authorize">
+  <input type="hidden" name="request" value="{{REQUEST}}">
+  <label for="password">Deployment access key</label>
+  <input type="password" id="password" name="password" required autocomplete="current-password">
+  <div class="actions">
+    <button type="submit" name="decision" value="approve" class="primary">Authorize</button>
+    <button type="submit" name="decision" value="deny" formnovalidate>Deny</button>
+  </div>
+</form>
+{{ERROR}}
+</main>
+</body>
+</html>
