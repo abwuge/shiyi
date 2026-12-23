@@ -489,7 +489,7 @@ impl InvocationLogger {
                 },
             )
             .collect();
-        by_event_kind.sort_by(|a, b| b.count.cmp(&a.count));
+        by_event_kind.sort_by_key(|a| std::cmp::Reverse(a.count));
 
         let mut top_returned_claims: Vec<ClaimHitStat> = claim_acc
             .into_iter()
