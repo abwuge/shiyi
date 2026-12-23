@@ -1,0 +1,20 @@
+[package]
+name = "shiyi-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+authors.workspace = true
+description = "Command-line interface for Shiyi (拾遗) memory operations"
+
+[[bin]]
+name = "shiyi"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shiyi-client = { path = "../shiyi-client" }
+shiyi-core = { path = "../shiyi-core" }
+tokio.workspace = true

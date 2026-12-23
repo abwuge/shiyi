@@ -1,0 +1,29 @@
+# ChatGPT Client Setup
+
+Shiyi exposes a Streamable HTTP MCP endpoint with embedded OAuth 2.1 (Dynamic Client Registration, PKCE S256, and persistent rotating refresh tokens) for ChatGPT Apps and Connectors.
+
+## Server Prerequisites
+
+Configure `shiyid` with:
+
+- `SHIYI_PUBLIC_BASE_URL=https://shiyi.hxwu.top`
+- `SHIYI_OAUTH_PASSWORD=<deployment-access-key>`
+- `SHIYI_TRUST_PROXY=1` (behind Caddy/TLS termination)
+
+## Connect in ChatGPT
+
+1. Open **Settings > Apps & Connectors** (or **Plugins**) and add a custom MCP connector.
+2. Enter the MCP URL: `https://shiyi.hxwu.top/mcp`.
+3. Select **OAuth** authentication. ChatGPT automatically discovers:
+   - `/.well-known/oauth-protected-resource`
+   - `/.well-known/oauth-authorization-server`
+   - `/oauth/register`
+   - `/oauth/authorize`
+   - `/oauth/token`
+4. Complete the authorization form using the server's `SHIYI_OAUTH_PASSWORD` deployment key.
+
+## Recommended Custom Instructions for ChatGPT
+
+Add this brief instruction in ChatGPT personalization so it uses Shiyi consistently without hook support:
+
+> At the start of a substantive task, call `memory_resolve` with `event.kind = "boot"` and the active project scope. When I state a standing preference or correction, call `memory_propose`. When I ask why you missed a rule, call `memory_explain`. When I ask to organize memory, submit a single `memory_propose` batch with `actor_role = "organizer"` and report the `batch_id`; if I ask to undo it, call `memory_undo_batch`.

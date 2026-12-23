@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "shiyi": {
+      "url": "https://shiyi.hxwu.top/mcp",
+      "headers": {
+        "Authorization": "Bearer REPLACE_WITH_SHIYI_API_TOKEN"
+      }
+    }
+  }
+}
