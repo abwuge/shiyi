@@ -7,8 +7,6 @@
 
 Long-term memory system for AI agents, combining a synchronous SQLite WAL + FTS5 engine with proactive hook injection, Streamable HTTP MCP, and reversible batch updates.
 
-Pre-0.1.0 — versioned with [PrideVer](https://pridever.org).
-
 </div>
 
 ## Quick Start
@@ -87,3 +85,5 @@ Clients with command-based lifecycle hooks (`SessionStart`, `PreInvocation` / `U
 - **Organizer limits**: `actor_role = organizer` can fold duplicates, annotate relations, and archive non-explicit entries, but cannot rewrite `user_explicit` rules, widen scope, elevate directive level, or purge claims.
 - **Undo protection**: `undo-batch` appends reverse changes with monotonically increasing revision numbers and preserves claims modified after the reverted batch.
 - **Forgetting**: `archive` is reversible; `revoke` immediately stops distribution; `purge` permanently erases content, indexes, and historical audit snapshots.
+
+<sub>Versioned with <a href="https://pridever.org">PrideVer</a>.</sub>
