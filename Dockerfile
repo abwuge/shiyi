@@ -12,8 +12,7 @@ RUN mkdir -p crates/shiyi-core/src crates/shiyi-client/src crates/shiyid/src cra
     && touch crates/shiyi-core/src/lib.rs crates/shiyi-client/src/lib.rs \
     && printf 'fn main() {}\n' | tee crates/shiyid/src/main.rs crates/shiyi-hook-gw/src/main.rs crates/shiyi-cli/src/main.rs >/dev/null \
     && cargo build --release --locked --bin shiyid \
-    && rm -rf target/release/shiyid* target/release/deps/libshiyi* target/release/deps/shiyi* target/release/.fingerprint/shiyi* \
-    && rm -rf /usr/local/cargo/registry/cache /usr/local/cargo/git/db
+    && rm -rf target/release/shiyid* target/release/deps/libshiyi* target/release/deps/shiyi* target/release/.fingerprint/shiyi*
 
 ARG SHIYI_VERSION=""
 ENV SHIYI_VERSION=${SHIYI_VERSION}
