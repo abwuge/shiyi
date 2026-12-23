@@ -1,0 +1,13 @@
+# Build artifacts
+/target/
+*.rs.bk
+
+# Local runtime state and secrets
+*.db
+*.db-shm
+*.db-wal
+server.env
+oauth-state.json
+
+# Operating system files
+.DS_Store
