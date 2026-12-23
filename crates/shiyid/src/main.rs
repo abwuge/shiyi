@@ -1,4 +1,5 @@
 mod auth;
+mod embed;
 mod mcp;
 mod oauth;
 
@@ -15,7 +16,7 @@ use axum::{
     },
     routing::{get, post},
 };
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use shiyi_core::{
@@ -27,6 +28,7 @@ use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 
 use crate::{
     auth::{AuthGuard, CallerIdentity, random_token},
+    embed::{EmbeddingConfig, OpenAiEmbedder},
     mcp::handle_mcp_request,
     oauth::OAuth,
 };
@@ -38,22 +40,35 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Args)]
+struct ServeArgs {
+    #[arg(long, env = "SHIYI_LISTEN", default_value = "127.0.0.1:7420")]
+    listen: SocketAddr,
+    #[arg(long, env = "SHIYI_DATA_DIR", default_value = "./data")]
+    data_dir: PathBuf,
+    #[arg(long, env = "SHIYI_API_TOKEN")]
+    api_token: Option<String>,
+    #[arg(long, env = "SHIYI_PUBLIC_BASE_URL")]
+    public_base_url: Option<String>,
+    #[arg(long, env = "SHIYI_OAUTH_PASSWORD")]
+    oauth_password: Option<String>,
+    #[arg(long, env = "SHIYI_TRUST_PROXY", default_value_t = false)]
+    trust_proxy: bool,
+    #[arg(long, env = "SHIYI_EMBEDDING_URL")]
+    embedding_url: Option<String>,
+    #[arg(long, env = "SHIYI_EMBEDDING_API_KEY")]
+    embedding_api_key: Option<String>,
+    #[arg(long, env = "SHIYI_EMBEDDING_MODEL")]
+    embedding_model: Option<String>,
+    #[arg(long, env = "SHIYI_EMBEDDING_DIMENSIONS")]
+    embedding_dimensions: Option<usize>,
+    #[arg(long, env = "SHIYI_EMBEDDING_TIMEOUT_MS", default_value_t = 800)]
+    embedding_timeout_ms: u64,
+}
+
 #[derive(Subcommand)]
 enum Command {
-    Serve {
-        #[arg(long, env = "SHIYI_LISTEN", default_value = "127.0.0.1:7420")]
-        listen: SocketAddr,
-        #[arg(long, env = "SHIYI_DATA_DIR", default_value = "./data")]
-        data_dir: PathBuf,
-        #[arg(long, env = "SHIYI_API_TOKEN")]
-        api_token: Option<String>,
-        #[arg(long, env = "SHIYI_PUBLIC_BASE_URL")]
-        public_base_url: Option<String>,
-        #[arg(long, env = "SHIYI_OAUTH_PASSWORD")]
-        oauth_password: Option<String>,
-        #[arg(long, env = "SHIYI_TRUST_PROXY", default_value_t = false)]
-        trust_proxy: bool,
-    },
+    Serve(Box<ServeArgs>),
     Init,
 }
 
@@ -61,6 +76,7 @@ struct AppState {
     engine: Arc<MemoryEngine>,
     auth: Arc<AuthGuard>,
     oauth_enabled: bool,
+    embedding_model: Option<String>,
     events_tx: broadcast::Sender<String>,
     data_dir: PathBuf,
 }
@@ -137,20 +153,59 @@ async fn main() {
             println!("SHIYI_API_TOKEN={}", random_token("shiyi_live_"));
             println!("SHIYI_OAUTH_PASSWORD={}", random_token("shiyi_key_"));
         }
-        Command::Serve {
-            listen,
-            data_dir,
-            api_token,
-            public_base_url,
-            oauth_password,
-            trust_proxy,
-        } => {
+        Command::Serve(args) => {
+            let ServeArgs {
+                listen,
+                data_dir,
+                api_token,
+                public_base_url,
+                oauth_password,
+                trust_proxy,
+                embedding_url,
+                embedding_api_key,
+                embedding_model,
+                embedding_dimensions,
+                embedding_timeout_ms,
+            } = *args;
             if !listen.ip().is_loopback() && !trust_proxy {
                 eprintln!("Refusing non-loopback bind {listen} without --trust-proxy.");
                 std::process::exit(2);
             }
             std::fs::create_dir_all(&data_dir).expect("create data_dir");
-            let engine = Arc::new(MemoryEngine::open(data_dir.join("shiyi.db")).expect("open db"));
+            let mut engine = MemoryEngine::open(data_dir.join("shiyi.db")).expect("open db");
+            let active_embed_model = match (embedding_url, embedding_api_key, embedding_model) {
+                (Some(url), Some(api_key), Some(model))
+                    if !url.trim().is_empty()
+                        && !api_key.trim().is_empty()
+                        && !model.trim().is_empty() =>
+                {
+                    let cfg = EmbeddingConfig {
+                        url: url.trim().to_string(),
+                        api_key: api_key.trim().to_string(),
+                        model: model.trim().to_string(),
+                        dimensions: embedding_dimensions.filter(|&d| d > 0),
+                        timeout_ms: embedding_timeout_ms.max(100),
+                    };
+                    let key = cfg.model_key();
+                    let embedder = OpenAiEmbedder::new(cfg, tokio::runtime::Handle::current())
+                        .expect("init embedder");
+                    engine = engine.with_embedder(Arc::new(embedder));
+                    Some(key)
+                }
+                _ => None,
+            };
+            let engine = Arc::new(engine);
+            if let Some(ref model_key) = active_embed_model {
+                let eng = engine.clone();
+                let m = model_key.clone();
+                tokio::spawn(async move {
+                    match tokio::task::spawn_blocking(move || eng.backfill_embeddings(25)).await {
+                        Ok(Ok(n)) => eprintln!("embedding backfill indexed {n} claims (model={m})"),
+                        Ok(Err(e)) => eprintln!("embedding backfill failed (model={m}): {e}"),
+                        Err(e) => eprintln!("embedding backfill task error: {e}"),
+                    }
+                });
+            }
             let oauth = match (public_base_url, oauth_password) {
                 (Some(base), Some(pass)) if !base.trim().is_empty() && !pass.trim().is_empty() => {
                     Some(Arc::new(
@@ -165,6 +220,7 @@ async fn main() {
                 engine,
                 auth: Arc::new(AuthGuard::new(api_token, oauth.clone())),
                 oauth_enabled,
+                embedding_model: active_embed_model.clone(),
                 events_tx: broadcast::channel(256).0,
                 data_dir,
             });
@@ -224,6 +280,15 @@ async fn main() {
                     "/v1/maintain",
                     post(
                         |State(s): State<Arc<AppState>>, Json(b): Json<MaintainBody>| async move {
+                            if s.embedding_model.is_some() {
+                                let eng = s.engine.clone();
+                                tokio::spawn(async move {
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        eng.backfill_embeddings(25)
+                                    })
+                                    .await;
+                                });
+                            }
                             run_core(s.engine.clone(), move |e| e.maintain(b.undo_retention_days))
                                 .await
                         },
@@ -258,7 +323,10 @@ async fn main() {
                 app = app.merge(o.router());
             }
             let listener = tokio::net::TcpListener::bind(listen).await.expect("bind");
-            eprintln!("shiyid listening on {listen} (oauth={oauth_enabled})");
+            eprintln!(
+                "shiyid listening on {listen} (oauth={oauth_enabled}, embedding={})",
+                active_embed_model.as_deref().unwrap_or("disabled")
+            );
             axum::serve(listener, app)
                 .with_graceful_shutdown(async {
                     let _ = tokio::signal::ctrl_c().await;
@@ -281,7 +349,7 @@ async fn require_auth(State(s): State<Arc<AppState>>, mut req: Request, next: Ne
 
 async fn healthz(State(s): State<Arc<AppState>>) -> Json<Value> {
     Json(
-        json!({ "status": "ok", "service": "shiyid", "version": env!("CARGO_PKG_VERSION"), "protocol_version": 1, "oauth_enabled": s.oauth_enabled }),
+        json!({ "status": "ok", "service": "shiyid", "version": env!("CARGO_PKG_VERSION"), "protocol_version": 1, "oauth_enabled": s.oauth_enabled, "embedding_model": s.embedding_model }),
     )
 }
 
