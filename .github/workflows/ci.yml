@@ -19,6 +19,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-rust
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run clippy
@@ -26,13 +28,15 @@ jobs:
       - name: Run tests
         run: cargo test --locked
 
-  shellcheck:
-    name: Shellcheck
+  scripts:
+    name: Lint scripts
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Lint install script
-        run: shellcheck scripts/install.sh
+      - name: Lint install and release scripts
+        run: |
+          shellcheck scripts/install.sh
+          python3 -m py_compile .github/scripts/release_notes.py
 
   docker:
     name: Docker build
@@ -43,6 +47,7 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
+          platforms: linux/amd64
           push: false
-          cache-from: type=gha,scope=ci-docker
-          cache-to: type=gha,mode=max,scope=ci-docker
+          cache-from: type=gha,scope=docker-linux-amd64
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=docker-linux-amd64' || '' }}

@@ -1,8 +1,25 @@
 FROM rust:1.94-bookworm AS build
 WORKDIR /src
+
+# Pre-compile third-party dependencies in a layer keyed only on Cargo manifests and lockfile.
 COPY Cargo.toml Cargo.lock ./
+COPY crates/shiyi-core/Cargo.toml crates/shiyi-core/Cargo.toml
+COPY crates/shiyi-client/Cargo.toml crates/shiyi-client/Cargo.toml
+COPY crates/shiyid/Cargo.toml crates/shiyid/Cargo.toml
+COPY crates/shiyi-hook-gw/Cargo.toml crates/shiyi-hook-gw/Cargo.toml
+COPY crates/shiyi-cli/Cargo.toml crates/shiyi-cli/Cargo.toml
+RUN mkdir -p crates/shiyi-core/src crates/shiyi-client/src crates/shiyid/src crates/shiyi-hook-gw/src crates/shiyi-cli/src \
+    && touch crates/shiyi-core/src/lib.rs crates/shiyi-client/src/lib.rs \
+    && printf 'fn main() {}\n' | tee crates/shiyid/src/main.rs crates/shiyi-hook-gw/src/main.rs crates/shiyi-cli/src/main.rs >/dev/null \
+    && cargo build --release --locked --bin shiyid \
+    && rm -rf target/release/shiyid* target/release/deps/libshiyi* target/release/deps/shiyi* target/release/.fingerprint/shiyi* \
+    && rm -rf /usr/local/cargo/registry/cache /usr/local/cargo/git/db
+
+ARG SHIYI_VERSION=""
+ENV SHIYI_VERSION=${SHIYI_VERSION}
 COPY crates ./crates
-RUN cargo build --release --locked --bin shiyid
+RUN cargo build --release --locked --offline --bin shiyid \
+    && cp target/release/shiyid /usr/local/bin/shiyid
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
@@ -10,7 +27,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 ENV SHIYI_LISTEN=0.0.0.0:7420
 ENV SHIYI_DATA_DIR=/var/lib/shiyi
 ENV SHIYI_TRUST_PROXY=true
-COPY --from=build /src/target/release/shiyid /usr/local/bin/shiyid
+COPY --from=build /usr/local/bin/shiyid /usr/local/bin/shiyid
 USER 10001:10001
 EXPOSE 7420
 ENTRYPOINT ["/usr/local/bin/shiyid"]

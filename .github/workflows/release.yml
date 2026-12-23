@@ -30,13 +30,19 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve version from tag
+        id: ver
+        shell: bash
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          shared-key: release-${{ matrix.target }}
       - name: Build release binaries
+        env:
+          SHIYI_VERSION: ${{ steps.ver.outputs.version }}
         run: cargo build --release --locked --target ${{ matrix.target }} --bins
       - name: Package release archive
         shell: bash
@@ -66,12 +72,15 @@ jobs:
     needs: [build-binaries]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
           path: dist
           merge-multiple: true
-      - name: Create or update GitHub Release
+      - name: Generate PrideVer notes and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
@@ -80,12 +89,16 @@ jobs:
           cat dist/*.sha256 | sort -k2 > dist/SHA256SUMS.txt
           rm -f dist/*.sha256
 
-          flags=(--title "${TAG}" --generate-notes)
+          python3 .github/scripts/release_notes.py "${TAG}" > release-notes.md
+          cat release-notes.md
+
+          flags=(--title "${TAG}" --notes-file release-notes.md)
           if [[ "${TAG}" == *-* ]]; then
             flags+=(--prerelease)
           fi
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" "${flags[@]}"
             gh release upload "${TAG}" dist/* --clobber
           else
             gh release create "${TAG}" dist/* "${flags[@]}"
@@ -111,6 +124,7 @@ jobs:
         run: |
           echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
           echo "platform_slug=${PLATFORM//\//-}" >> "$GITHUB_OUTPUT"
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -133,6 +147,7 @@ jobs:
         with:
           context: .
           platforms: ${{ matrix.platform }}
+          build-args: SHIYI_VERSION=${{ steps.vars.outputs.version }}
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ steps.vars.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=docker-${{ steps.vars.outputs.platform_slug }}
