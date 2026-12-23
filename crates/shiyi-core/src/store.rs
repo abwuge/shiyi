@@ -13,7 +13,8 @@ use uuid::Uuid;
 use crate::{
     retrieve::{
         CLAIM_SELECT_C, CLAIM_SELECT_COLS, current_change_seq, explain_query, fetch_changes_since,
-        resolve_plan, resolve_project_alias, row_to_claim, scan_embedding_scores,
+        load_claim_relations, query_claims, resolve_plan, resolve_project_alias,
+        resolve_project_name, row_to_claim, scan_embedding_scores,
     },
     schema::{configure_connection, init_schema},
     text::{
@@ -25,7 +26,7 @@ use crate::{
         ClaimDraft, ClaimStatus, ClaimSummary, ContextPlan, CoreError, CoreExplainReport,
         DEFAULT_UNDO_RETENTION_DAYS, DirectiveLevel, Embedder, EventKind, Evidence, EvidenceInput,
         MaintainReport, ProposalInput, ProposalOp, ProposalOutcome, ProposalVerdict,
-        ResolveContext, ResolveEvent, Result, Scope, SourceKind, UndoBatchResult, UndoConflict,
+        ResolveContext, ResolveEvent, Result, SourceKind, UndoBatchResult, UndoConflict,
     },
 };
 
@@ -49,14 +50,11 @@ pub struct MemoryEngine {
 impl MemoryEngine {
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path = path.as_ref();
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             let _ = std::fs::create_dir_all(parent);
         }
         let writer = Connection::open(path)?;
         init_schema(&writer)?;
-
         let mut readers = Vec::with_capacity(READ_POOL_SIZE);
         for _ in 0..READ_POOL_SIZE {
             let conn = Connection::open_with_flags(
@@ -91,12 +89,23 @@ impl MemoryEngine {
     }
 
     fn with_reader<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        if self.readers.is_empty() {
-            f(&self.writer.lock().unwrap_or_else(|e| e.into_inner()))
+        let m = if self.readers.is_empty() {
+            &self.writer
         } else {
-            let idx = self.rr.fetch_add(1, Ordering::Relaxed) % self.readers.len();
-            f(&self.readers[idx].lock().unwrap_or_else(|e| e.into_inner()))
-        }
+            &self.readers[self.rr.fetch_add(1, Ordering::Relaxed) % self.readers.len()]
+        };
+        f(&m.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn with_writer_tx<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Transaction<'_>, i64) -> Result<T>,
+    ) -> Result<T> {
+        let mut conn = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let res = f(&tx, now_ms())?;
+        tx.commit()?;
+        Ok(res)
     }
 
     pub fn resolve(&self, ctx: &ResolveContext, event: &ResolveEvent) -> Result<ContextPlan> {
@@ -147,35 +156,23 @@ impl MemoryEngine {
         query: &str,
         limit: usize,
     ) -> Result<Vec<Claim>> {
-        let query_vec = if !query.trim().is_empty() {
-            self.embedder.as_ref().and_then(|e| {
-                e.embed(query)
-                    .ok()
-                    .filter(|v| !v.is_empty())
-                    .map(|v| (e.model_id().to_string(), v))
+        let query_vec = (!query.trim().is_empty())
+            .then(|| {
+                self.embedder.as_ref().and_then(|e| {
+                    e.embed(query)
+                        .ok()
+                        .filter(|v| !v.is_empty())
+                        .map(|v| (e.model_id().to_string(), v))
+                })
             })
-        } else {
-            None
-        };
+            .flatten();
         self.with_reader(|conn| {
             let cap = limit.clamp(1, 100);
             let fetch_cap = (cap * 2).max(20) as i64;
             let prefix_like = uri_prefix
                 .filter(|p| !p.is_empty())
                 .map(|p| format!("{p}%"));
-            let resolved_proj = project
-                .map(|p| {
-                    resolve_project_alias(
-                        conn,
-                        &Scope {
-                            namespace: namespace.to_string(),
-                            project: Some(p.to_string()),
-                            ..Scope::default()
-                        },
-                    )
-                })
-                .transpose()?
-                .and_then(|s| s.project);
+            let resolved_proj = resolve_project_name(conn, namespace, project);
             if query.trim().is_empty() {
                 let sql = format!(
                     "SELECT {CLAIM_SELECT_COLS} FROM claims
@@ -184,18 +181,16 @@ impl MemoryEngine {
                        AND (?3 IS NULL OR uri LIKE ?3)
                      ORDER BY priority ASC, updated_at_ms DESC LIMIT ?4"
                 );
-                let mut stmt = conn.prepare_cached(&sql)?;
-                return Ok(stmt
-                    .query_map(
-                        params![
-                            namespace,
-                            resolved_proj.as_deref(),
-                            prefix_like.as_deref(),
-                            cap as i64
-                        ],
-                        row_to_claim,
-                    )?
-                    .collect::<rusqlite::Result<Vec<_>>>()?);
+                return query_claims(
+                    conn,
+                    &sql,
+                    params![
+                        namespace,
+                        resolved_proj.as_deref(),
+                        prefix_like.as_deref(),
+                        cap as i64
+                    ],
+                );
             }
 
             let mut by_id: BTreeMap<String, Claim> = BTreeMap::new();
@@ -208,19 +203,17 @@ impl MemoryEngine {
                        AND (?4 IS NULL OR c.uri LIKE ?4)
                      ORDER BY bm25(claims_fts) ASC LIMIT ?5"
                 );
-                let mut stmt = conn.prepare_cached(&sql)?;
-                let rows = stmt
-                    .query_map(
-                        params![
-                            &fts,
-                            namespace,
-                            resolved_proj.as_deref(),
-                            prefix_like.as_deref(),
-                            fetch_cap
-                        ],
-                        row_to_claim,
-                    )?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                let rows = query_claims(
+                    conn,
+                    &sql,
+                    params![
+                        &fts,
+                        namespace,
+                        resolved_proj.as_deref(),
+                        prefix_like.as_deref(),
+                        fetch_cap
+                    ],
+                )?;
                 for (rank, c) in rows.into_iter().enumerate() {
                     *rrf.entry(c.id.clone()).or_default() += 1.0 / (60.0 + rank as f32);
                     by_id.insert(c.id.clone(), c);
@@ -310,15 +303,13 @@ impl MemoryEngine {
                     "embedding batch size mismatch".into(),
                 ));
             }
-            let mut conn = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let mut written = 0usize;
-            for ((id, _), vec) in missing.iter().zip(vecs.iter()) {
-                if store_embedding_row(&tx, id, &model_id, vec)? {
-                    written += 1;
+            let written = self.with_writer_tx(|tx, _| {
+                let mut written = 0usize;
+                for ((id, _), vec) in missing.iter().zip(vecs.iter()) {
+                    written += usize::from(store_embedding_row(tx, id, &model_id, vec)?);
                 }
-            }
-            tx.commit()?;
+                Ok(written)
+            })?;
             total += written;
             if written == 0 {
                 break;
@@ -335,7 +326,7 @@ impl MemoryEngine {
                 .prepare_cached(
                     "SELECT alias_uri FROM claim_aliases WHERE claim_id = ?1 ORDER BY alias_uri",
                 )?
-                .query_map(params![&claim.id], |r| r.get::<_, String>(0))?
+                .query_map(params![&claim.id], |r| r.get(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let child_prefix = format!("{}/%", claim.uri.trim_end_matches('/'));
             let children = conn
@@ -354,11 +345,11 @@ impl MemoryEngine {
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut ev_stmt = conn.prepare_cached(
-                "SELECT id, namespace, claim_id, source_kind, origin_id, derived_from_id, summary, observed_at_ms, created_by
-                 FROM evidences WHERE claim_id = ?1 ORDER BY observed_at_ms DESC",
-            )?;
-            let evidences = ev_stmt
+            let evidences = conn
+                .prepare_cached(
+                    "SELECT id, namespace, claim_id, source_kind, origin_id, derived_from_id, summary, observed_at_ms, created_by
+                     FROM evidences WHERE claim_id = ?1 ORDER BY observed_at_ms DESC",
+                )?
                 .query_map(params![&claim.id], |r| {
                     Ok(Evidence {
                         id: r.get(0)?, namespace: r.get(1)?, claim_id: r.get(2)?,
@@ -368,16 +359,7 @@ impl MemoryEngine {
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            let relations = conn
-                .prepare_cached(
-                    "SELECT relation, dst_id FROM claim_edges WHERE src_id = ?1
-                     UNION ALL
-                     SELECT ('incoming:' || relation), src_id FROM claim_edges WHERE dst_id = ?1",
-                )?
-                .query_map(params![&claim.id], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let relations = load_claim_relations(conn, &claim.id)?;
             Ok(ClaimDetail {
                 claim,
                 aliases,
@@ -404,55 +386,47 @@ impl MemoryEngine {
     }
 
     pub fn submit_batch(&self, req: &BatchProposalRequest) -> Result<BatchProposalResult> {
-        let mut conn = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        let now = now_ms();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-
-        if let Some(key) = &req.idempotency_key
-            && let Ok(json) = tx.query_row(
-                "SELECT response_json FROM idempotency_keys WHERE idem_key = ?1 AND expires_at_ms > ?2",
-                params![key, now],
-                |r| r.get::<_, String>(0),
-            )
-        {
-            return Ok(serde_json::from_str(&json)?);
-        }
-
-        let batch_id = Uuid::now_v7().to_string();
-        let mut outcomes = Vec::with_capacity(req.proposals.len());
-        for prop in &req.proposals {
-            let actx = AuditCtx {
-                batch_id: &batch_id,
-                actor_role: req.actor_role,
-                actor_id: &req.actor_id,
-                reason: &prop.reason,
-                now,
+        self.with_writer_tx(|tx, now| {
+            if let Some(key) = &req.idempotency_key
+                && let Ok(json) = tx.query_row(
+                    "SELECT response_json FROM idempotency_keys WHERE idem_key = ?1 AND expires_at_ms > ?2",
+                    params![key, now],
+                    |r| r.get::<_, String>(0),
+                )
+            {
+                return Ok(serde_json::from_str(&json)?);
+            }
+            let batch_id = Uuid::now_v7().to_string();
+            let mut outcomes = Vec::with_capacity(req.proposals.len());
+            for prop in &req.proposals {
+                let actx = AuditCtx {
+                    batch_id: &batch_id,
+                    actor_role: req.actor_role,
+                    actor_id: &req.actor_id,
+                    reason: &prop.reason,
+                    now,
+                };
+                outcomes.push(apply_proposal(
+                    tx,
+                    &req.namespace,
+                    &actx,
+                    prop,
+                    self.embedder.as_deref(),
+                )?);
+            }
+            let result = BatchProposalResult {
+                batch_id,
+                change_seq: current_change_seq(tx, &req.namespace)?,
+                outcomes,
             };
-            outcomes.push(apply_proposal(
-                &tx,
-                &req.namespace,
-                &actx,
-                prop,
-                self.embedder.as_deref(),
-            )?);
-        }
-
-        let change_seq = current_change_seq(&tx, &req.namespace)?;
-        let result = BatchProposalResult {
-            batch_id,
-            change_seq,
-            outcomes,
-        };
-        if let Some(key) = &req.idempotency_key {
-            let payload = serde_json::to_string(&result)?;
-            tx.execute(
-                "INSERT OR REPLACE INTO idempotency_keys(idem_key, response_json, expires_at_ms)
-                 VALUES (?1, ?2, ?3)",
-                params![key, payload, now + 24 * 3600 * 1000],
-            )?;
-        }
-        tx.commit()?;
-        Ok(result)
+            if let Some(key) = &req.idempotency_key {
+                tx.execute(
+                    "INSERT OR REPLACE INTO idempotency_keys(idem_key, response_json, expires_at_ms) VALUES (?1, ?2, ?3)",
+                    params![key, serde_json::to_string(&result)?, now + 86_400_000],
+                )?;
+            }
+            Ok(result)
+        })
     }
 
     pub fn undo_batch(
@@ -461,98 +435,96 @@ impl MemoryEngine {
         actor_id: &str,
         reason: &str,
     ) -> Result<UndoBatchResult> {
-        let mut conn = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        let now = now_ms();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let entries: Vec<(String, Option<i64>, i64, Option<String>)> = {
-            let mut stmt = tx.prepare(
-                "SELECT claim_id, before_rev, after_rev, before_json
-                 FROM audit_log WHERE batch_id = ?1 ORDER BY seq DESC",
-            )?;
-            stmt.query_map(params![batch_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        if entries.is_empty() {
-            return Err(CoreError::NotFound(format!("batch {batch_id}")));
-        }
-
-        let undo_batch_id = Uuid::now_v7().to_string();
-        let actx = AuditCtx {
-            batch_id: &undo_batch_id,
-            actor_role: ActorRole::User,
-            actor_id,
-            reason,
-            now,
-        };
-        let mut reverted = Vec::new();
-        let mut conflicts = Vec::new();
-        let mut namespace = crate::types::DEFAULT_NAMESPACE.to_string();
-
-        for (claim_id, before_rev, after_rev, before_json) in entries {
-            let Some(current) = load_claim_by_id(&tx, &claim_id)? else {
-                continue;
+        self.with_writer_tx(|tx, now| {
+            let entries: Vec<(String, Option<i64>, i64, Option<String>)> = tx
+                .prepare(
+                    "SELECT claim_id, before_rev, after_rev, before_json
+                     FROM audit_log WHERE batch_id = ?1 ORDER BY seq DESC",
+                )?
+                .query_map(params![batch_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if entries.is_empty() {
+                return Err(CoreError::NotFound(format!("batch {batch_id}")));
+            }
+            let undo_batch_id = Uuid::now_v7().to_string();
+            let actx = AuditCtx {
+                batch_id: &undo_batch_id,
+                actor_role: ActorRole::User,
+                actor_id,
+                reason,
+                now,
             };
-            namespace = current.scope.namespace.clone();
-            if current.status == ClaimStatus::Purged {
-                conflicts.push(UndoConflict {
-                    claim_id,
-                    expected_rev: after_rev as u64,
-                    current_rev: current.rev,
-                    reason: "claim was permanently purged".to_string(),
-                });
-                continue;
-            }
-            if current.rev != after_rev as u64 {
-                conflicts.push(UndoConflict {
-                    claim_id,
-                    expected_rev: after_rev as u64,
-                    current_rev: current.rev,
-                    reason: "modified after batch; subsequent edit preserved".to_string(),
-                });
-                continue;
-            }
-            let restored = match before_json {
-                Some(prev_json) => {
-                    let mut prev: Claim = serde_json::from_str(&prev_json)?;
-                    prev.rev = current.rev + 1;
-                    prev.updated_at_ms = now;
-                    prev.updated_by = actor_id.to_string();
-                    prev
-                }
-                None if before_rev.is_none() => {
-                    let mut archived = current.clone();
-                    archived.status = ClaimStatus::Archived;
-                    archived.rev = current.rev + 1;
-                    archived.updated_at_ms = now;
-                    archived.updated_by = actor_id.to_string();
-                    archived
-                }
-                None => {
-                    conflicts.push(UndoConflict {
-                        claim_id,
-                        expected_rev: after_rev as u64,
-                        current_rev: current.rev,
-                        reason: "snapshot pruned past retention window".to_string(),
+            let (mut reverted, mut conflicts) = (Vec::new(), Vec::new());
+            let mut namespace = crate::types::DEFAULT_NAMESPACE.to_string();
+            let push_conflict =
+                |out: &mut Vec<UndoConflict>, id: String, exp: i64, cur: u64, msg: &str| {
+                    out.push(UndoConflict {
+                        claim_id: id,
+                        expected_rev: exp as u64,
+                        current_rev: cur,
+                        reason: msg.into(),
                     });
+                };
+            for (claim_id, before_rev, after_rev, before_json) in entries {
+                let Some(current) = load_claim_by_id(tx, &claim_id)? else {
+                    continue;
+                };
+                namespace = current.scope.namespace.clone();
+                if current.status == ClaimStatus::Purged {
+                    push_conflict(
+                        &mut conflicts,
+                        claim_id,
+                        after_rev,
+                        current.rev,
+                        "claim was permanently purged",
+                    );
                     continue;
                 }
-            };
-            upsert_claim_row(&tx, &restored)?;
-            record_audit(&tx, &actx, "undo", Some(&current), &restored)?;
-            record_change(&tx, &restored, "undo", now)?;
-            reverted.push(restored.id);
-        }
-
-        let change_seq = current_change_seq(&tx, &namespace)?;
-        tx.commit()?;
-        Ok(UndoBatchResult {
-            batch_id: batch_id.to_string(),
-            undo_batch_id,
-            change_seq,
-            reverted_claim_ids: reverted,
-            conflicts,
+                if current.rev != after_rev as u64 {
+                    push_conflict(
+                        &mut conflicts,
+                        claim_id,
+                        after_rev,
+                        current.rev,
+                        "modified after batch; subsequent edit preserved",
+                    );
+                    continue;
+                }
+                let mut restored = match before_json {
+                    Some(prev_json) => serde_json::from_str::<Claim>(&prev_json)?,
+                    None if before_rev.is_none() => {
+                        let mut archived = current.clone();
+                        archived.status = ClaimStatus::Archived;
+                        archived
+                    }
+                    None => {
+                        push_conflict(
+                            &mut conflicts,
+                            claim_id,
+                            after_rev,
+                            current.rev,
+                            "snapshot pruned past retention window",
+                        );
+                        continue;
+                    }
+                };
+                restored.rev = current.rev + 1;
+                restored.updated_at_ms = now;
+                restored.updated_by = actor_id.to_string();
+                upsert_claim_row(tx, &restored)?;
+                record_audit(tx, &actx, "undo", Some(&current), &restored, false)?;
+                record_change(tx, &restored, "undo", now)?;
+                reverted.push(restored.id);
+            }
+            Ok(UndoBatchResult {
+                batch_id: batch_id.to_string(),
+                undo_batch_id,
+                change_seq: current_change_seq(tx, &namespace)?,
+                reverted_claim_ids: reverted,
+                conflicts,
+            })
         })
     }
 
@@ -564,85 +536,79 @@ impl MemoryEngine {
         actor_id: &str,
         reason: &str,
     ) -> Result<(Claim, u64)> {
-        let mut conn = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        let now = now_ms();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current = load_claim_by_id(&tx, claim_id)?
-            .ok_or_else(|| CoreError::NotFound(claim_id.to_string()))?;
-
-        if actor_role == ActorRole::Organizer
-            && (status == ClaimStatus::Purged || current.source_kind == SourceKind::UserExplicit)
-        {
-            return Err(CoreError::PermissionDenied(
-                "organizer lacks permission for this transition".to_string(),
-            ));
-        }
-
-        let batch_id = Uuid::now_v7().to_string();
-        let actx = AuditCtx {
-            batch_id: &batch_id,
-            actor_role,
-            actor_id,
-            reason,
-            now,
-        };
-        let updated = apply_status_transition(&tx, &actx, &current, status)?;
-        let seq = current_change_seq(&tx, &updated.scope.namespace)?;
-        tx.commit()?;
-        Ok((updated, seq))
+        self.with_writer_tx(|tx, now| {
+            let current = load_claim_by_id(tx, claim_id)?
+                .ok_or_else(|| CoreError::NotFound(claim_id.to_string()))?;
+            if actor_role == ActorRole::Organizer
+                && (status == ClaimStatus::Purged
+                    || current.source_kind == SourceKind::UserExplicit)
+            {
+                return Err(CoreError::PermissionDenied(
+                    "organizer lacks permission for this transition".into(),
+                ));
+            }
+            let batch_id = Uuid::now_v7().to_string();
+            let actx = AuditCtx {
+                batch_id: &batch_id,
+                actor_role,
+                actor_id,
+                reason,
+                now,
+            };
+            let updated = apply_status_transition(tx, &actx, &current, status)?;
+            let seq = current_change_seq(tx, &updated.scope.namespace)?;
+            Ok((updated, seq))
+        })
     }
 
     pub fn maintain(&self, undo_retention_days: Option<u64>) -> Result<MaintainReport> {
-        let mut conn = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        let now = now_ms();
         let retention_ms =
-            (undo_retention_days.unwrap_or(DEFAULT_UNDO_RETENTION_DAYS) * 86_400 * 1000) as i64;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-
-        let expired_proposals = tx.execute(
-            "UPDATE proposals SET verdict = 'expired'
-             WHERE verdict = 'deferred' AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?1",
-            params![now],
-        )?;
-        let archived_episodes = tx.execute(
-            "UPDATE claims SET status = 'archived', rev = rev + 1, updated_at_ms = ?1
-             WHERE status = 'active' AND kind = 'episode' AND source_kind = 'autonomous_extract'
-               AND always_boot = 0 AND priority >= 50 AND updated_at_ms < ?2",
-            params![now, now - 45 * 86_400 * 1000],
-        )?;
-        let pruned_audit_snapshots = tx.execute(
-            "UPDATE audit_log SET before_json = NULL, after_json = NULL
-             WHERE created_at_ms < ?1 AND (before_json IS NOT NULL OR after_json IS NOT NULL)",
-            params![now - retention_ms],
-        )?;
-        let pruned_idempotency_keys = tx.execute(
-            "DELETE FROM idempotency_keys WHERE expires_at_ms <= ?1",
-            params![now],
-        )?;
-        tx.commit()?;
-        Ok(MaintainReport {
-            expired_proposals,
-            archived_episodes,
-            pruned_audit_snapshots,
-            pruned_idempotency_keys,
+            (undo_retention_days.unwrap_or(DEFAULT_UNDO_RETENTION_DAYS) * 86_400_000) as i64;
+        self.with_writer_tx(|tx, now| {
+            Ok(MaintainReport {
+                expired_proposals: tx.execute(
+                    "UPDATE proposals SET verdict = 'expired'
+                     WHERE verdict = 'deferred' AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?1",
+                    params![now],
+                )?,
+                archived_episodes: tx.execute(
+                    "UPDATE claims SET status = 'archived', rev = rev + 1, updated_at_ms = ?1
+                     WHERE status = 'active' AND kind = 'episode' AND source_kind = 'autonomous_extract'
+                       AND always_boot = 0 AND priority >= 50 AND updated_at_ms < ?2",
+                    params![now, now - 45 * 86_400_000],
+                )?,
+                pruned_audit_snapshots: tx.execute(
+                    "UPDATE audit_log SET before_json = NULL, after_json = NULL
+                     WHERE created_at_ms < ?1 AND (before_json IS NOT NULL OR after_json IS NOT NULL)",
+                    params![now - retention_ms],
+                )?,
+                pruned_idempotency_keys: tx.execute(
+                    "DELETE FROM idempotency_keys WHERE expires_at_ms <= ?1",
+                    params![now],
+                )?,
+            })
         })
     }
 
     pub fn export_snapshot<P: AsRef<Path>>(&self, dest: P) -> Result<()> {
-        let conn = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         let path_str = dest
             .as_ref()
             .to_str()
-            .ok_or_else(|| CoreError::Validation("invalid snapshot path".to_string()))?;
-        conn.execute_batch(&format!("VACUUM INTO '{}';", path_str.replace('\'', "''")))?;
+            .ok_or_else(|| CoreError::Validation("invalid snapshot path".into()))?;
+        self.writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .execute_batch(&format!("VACUUM INTO '{}';", path_str.replace('\'', "''")))?;
         Ok(())
     }
 }
 
 fn load_claim_by_id(conn: &Connection, id: &str) -> Result<Option<Claim>> {
     let sql = format!("SELECT {CLAIM_SELECT_COLS} FROM claims WHERE id = ?1");
-    let mut stmt = conn.prepare_cached(&sql)?;
-    match stmt.query_row(params![id], row_to_claim) {
+    match conn
+        .prepare_cached(&sql)?
+        .query_row(params![id], row_to_claim)
+    {
         Ok(c) => Ok(Some(c)),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(e) => Err(e.into()),
@@ -661,22 +627,21 @@ fn load_claim_by_id_or_uri(
         "SELECT {CLAIM_SELECT_COLS} FROM claims WHERE namespace = ?1 AND uri = ?2
          ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, rev DESC LIMIT 1"
     );
-    let mut stmt = conn.prepare_cached(&sql)?;
-    match stmt.query_row(params![namespace, id_or_uri], row_to_claim) {
+    match conn
+        .prepare_cached(&sql)?
+        .query_row(params![namespace, id_or_uri], row_to_claim)
+    {
         Ok(c) => Ok(Some(c)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => {
-            let aliased: Option<String> = conn
-                .query_row(
-                    "SELECT claim_id FROM claim_aliases WHERE namespace = ?1 AND alias_uri = ?2",
-                    params![namespace, id_or_uri],
-                    |r| r.get(0),
-                )
-                .ok();
-            match aliased {
-                Some(cid) => load_claim_by_id(conn, &cid),
-                None => Ok(None),
-            }
-        }
+        Err(rusqlite::Error::QueryReturnedNoRows) => conn
+            .query_row(
+                "SELECT claim_id FROM claim_aliases WHERE namespace = ?1 AND alias_uri = ?2",
+                params![namespace, id_or_uri],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+            .map(|cid| load_claim_by_id(conn, &cid))
+            .transpose()
+            .map(Option::flatten),
         Err(e) => Err(e.into()),
     }
 }
@@ -739,24 +704,10 @@ fn apply_status_transition(
         ] {
             tx.execute(sql, params![&current.id])?;
         }
-        tx.execute(
-            "INSERT INTO audit_log(batch_id, op_kind, claim_id, actor_role, actor_id, reason,
-                                   before_rev, after_rev, before_json, after_json, created_at_ms)
-             VALUES (?1, 'purge', ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, ?8)",
-            params![
-                actx.batch_id,
-                &current.id,
-                actx.actor_role.as_str(),
-                actx.actor_id,
-                actx.reason,
-                current.rev as i64,
-                next.rev as i64,
-                actx.now
-            ],
-        )?;
+        record_audit(tx, actx, "purge", Some(current), &next, true)?;
     } else {
         upsert_claim_row(tx, &next)?;
-        record_audit(tx, actx, status.as_str(), Some(current), &next)?;
+        record_audit(tx, actx, status.as_str(), Some(current), &next, false)?;
     }
     record_change(tx, &next, status.as_str(), actx.now)?;
     Ok(next)
@@ -773,9 +724,8 @@ fn persist_new_claim(
     upsert_claim_row(tx, claim)?;
     maybe_store_embedding(tx, claim, embedder)?;
     insert_evidences(tx, &claim.scope.namespace, Some(&claim.id), evidences, actx)?;
-    record_audit(tx, actx, op_kind, None, claim)?;
-    record_change(tx, claim, op_kind, actx.now)?;
-    Ok(())
+    record_audit(tx, actx, op_kind, None, claim, false)?;
+    record_change(tx, claim, op_kind, actx.now)
 }
 
 fn apply_proposal(
@@ -787,36 +737,41 @@ fn apply_proposal(
 ) -> Result<ProposalOutcome> {
     let proposal_id = Uuid::now_v7().to_string();
     let op_json = serde_json::to_string(&prop.op)?;
-    let finish = |verdict: ProposalVerdict,
-                  reason: String,
-                  claim_id: Option<String>,
-                  rev: Option<u64>|
-     -> Result<ProposalOutcome> {
-        tx.execute(
-            "INSERT INTO proposals(id, batch_id, namespace, actor_role, actor_id, op_json,
+    let finish =
+        |verdict: ProposalVerdict, reason: String, cid: Option<String>, rev: Option<u64>| {
+            tx.execute(
+                "INSERT INTO proposals(id, batch_id, namespace, actor_role, actor_id, op_json,
                                    verdict, reason, claim_id, expires_at_ms, created_at_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                &proposal_id,
-                actx.batch_id,
-                namespace,
-                actx.actor_role.as_str(),
-                actx.actor_id,
-                &op_json,
-                verdict.as_str(),
-                &reason,
-                claim_id.as_deref(),
-                prop.expires_at_ms,
-                actx.now
-            ],
-        )?;
-        Ok(ProposalOutcome {
-            proposal_id: proposal_id.clone(),
-            verdict,
+                params![
+                    &proposal_id,
+                    actx.batch_id,
+                    namespace,
+                    actx.actor_role.as_str(),
+                    actx.actor_id,
+                    &op_json,
+                    verdict.as_str(),
+                    &reason,
+                    cid.as_deref(),
+                    prop.expires_at_ms,
+                    actx.now
+                ],
+            )?;
+            Ok(ProposalOutcome {
+                proposal_id: proposal_id.clone(),
+                verdict,
+                reason,
+                claim_id: cid,
+                rev,
+            })
+        };
+    let accept = |reason: String, c: &Claim| {
+        finish(
+            ProposalVerdict::Accepted,
             reason,
-            claim_id,
-            rev,
-        })
+            Some(c.id.clone()),
+            Some(c.rev),
+        )
     };
     let reject = |msg: &str, c: Option<&Claim>| {
         finish(
@@ -859,20 +814,10 @@ fn apply_proposal(
                 apply_status_transition(tx, actx, &existing, ClaimStatus::Superseded)?;
                 persist_new_claim(tx, actx, &claim, &prop.evidences, embedder, "create")?;
                 add_edge(tx, &claim.id, &existing.id, "supersedes", actx.now)?;
-                return finish(
-                    ProposalVerdict::Accepted,
-                    format!("superseded claim {}", existing.id),
-                    Some(claim.id),
-                    Some(claim.rev),
-                );
+                return accept(format!("superseded claim {}", existing.id), &claim);
             }
             persist_new_claim(tx, actx, &claim, &prop.evidences, embedder, "create")?;
-            finish(
-                ProposalVerdict::Accepted,
-                "created".into(),
-                Some(claim.id),
-                Some(claim.rev),
-            )
+            accept("created".into(), &claim)
         }
         ProposalOp::Update {
             claim_id,
@@ -952,14 +897,9 @@ fn apply_proposal(
                 &prop.evidences,
                 actx,
             )?;
-            record_audit(tx, actx, "update", Some(&current), &next)?;
+            record_audit(tx, actx, "update", Some(&current), &next, false)?;
             record_change(tx, &next, "update", actx.now)?;
-            finish(
-                ProposalVerdict::Accepted,
-                "updated".into(),
-                Some(next.id),
-                Some(next.rev),
-            )
+            accept("updated".into(), &next)
         }
         ProposalOp::Supersede {
             old_claim_id,
@@ -989,12 +929,7 @@ fn apply_proposal(
             apply_status_transition(tx, actx, &old, ClaimStatus::Superseded)?;
             persist_new_claim(tx, actx, &claim, &prop.evidences, embedder, "create")?;
             add_edge(tx, &claim.id, &old.id, "supersedes", actx.now)?;
-            finish(
-                ProposalVerdict::Accepted,
-                "superseded".into(),
-                Some(claim.id),
-                Some(claim.rev),
-            )
+            accept("superseded".into(), &claim)
         }
         ProposalOp::FoldDuplicate {
             duplicate_claim_id,
@@ -1017,12 +952,7 @@ fn apply_proposal(
                 actx.now,
             )?;
             record_change(tx, &dup, "fold_duplicate", actx.now)?;
-            finish(
-                ProposalVerdict::Accepted,
-                format!("folded display into {canonical_claim_id}"),
-                Some(dup.id),
-                Some(dup.rev),
-            )
+            accept(format!("folded display into {canonical_claim_id}"), &dup)
         }
         ProposalOp::Archive {
             claim_id,
@@ -1050,12 +980,7 @@ fn apply_proposal(
                 );
             }
             let next = apply_status_transition(tx, actx, &current, status)?;
-            finish(
-                ProposalVerdict::Accepted,
-                status.as_str().into(),
-                Some(next.id),
-                Some(next.rev),
-            )
+            accept(status.as_str().into(), &next)
         }
         ProposalOp::Link {
             src_claim_id,
@@ -1084,32 +1009,24 @@ fn apply_proposal(
                 "INSERT OR REPLACE INTO claim_aliases(namespace, alias_uri, claim_id) VALUES (?1, ?2, ?3)",
                 params![&c.scope.namespace, alias_uri.trim(), &c.id],
             )?;
-            finish(
-                ProposalVerdict::Accepted,
-                "aliased".into(),
-                Some(c.id),
-                Some(c.rev),
-            )
+            accept("aliased".into(), &c)
         }
     }
 }
 
 fn check_expected_rev(claim: &Claim, expected: Option<u64>) -> Result<()> {
-    if let Some(exp) = expected
-        && claim.rev != exp
-    {
-        return Err(CoreError::RevConflict {
+    match expected {
+        Some(exp) if claim.rev != exp => Err(CoreError::RevConflict {
             expected: exp,
             current: claim.rev,
-        });
+        }),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn add_edge(tx: &Connection, src: &str, dst: &str, rel: &str, now: i64) -> Result<()> {
     tx.execute(
-        "INSERT OR IGNORE INTO claim_edges(src_id, dst_id, relation, created_at_ms)
-         VALUES (?1, ?2, ?3, ?4)",
+        "INSERT OR IGNORE INTO claim_edges(src_id, dst_id, relation, created_at_ms) VALUES (?1, ?2, ?3, ?4)",
         params![src, dst, rel, now],
     )?;
     Ok(())
@@ -1303,22 +1220,17 @@ fn store_embedding_row(
     Ok(true)
 }
 
-fn maybe_store_embedding(
-    tx: &Connection,
-    claim: &Claim,
-    embedder: Option<&dyn Embedder>,
-) -> Result<()> {
-    let Some(emb) = embedder else { return Ok(()) };
-    let text = claim_embedding_text(&claim.title, &claim.cue, &claim.body);
-    if let Ok(vec) = emb.embed(&text) {
-        let _ = store_embedding_row(tx, &claim.id, emb.model_id(), &vec)?;
+fn maybe_store_embedding(tx: &Connection, claim: &Claim, emb: Option<&dyn Embedder>) -> Result<()> {
+    if let Some(e) = emb
+        && let Ok(vec) = e.embed(&claim_embedding_text(&claim.title, &claim.cue, &claim.body))
+    {
+        let _ = store_embedding_row(tx, &claim.id, e.model_id(), &vec)?;
     }
     Ok(())
 }
 
 fn reaches_supersedes(tx: &Connection, start: &str, target: &str) -> Result<bool> {
-    let mut visited = BTreeSet::new();
-    let mut queue = VecDeque::from([start.to_string()]);
+    let (mut visited, mut queue) = (BTreeSet::new(), VecDeque::from([start.to_string()]));
     let mut stmt = tx.prepare_cached(
         "SELECT dst_id FROM claim_edges WHERE src_id = ?1 AND relation = 'supersedes'",
     )?;
@@ -1327,12 +1239,10 @@ fn reaches_supersedes(tx: &Connection, start: &str, target: &str) -> Result<bool
             return Ok(true);
         }
         if visited.insert(cur.clone()) {
-            for n in stmt
-                .query_map(params![cur], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?
-            {
-                queue.push_back(n);
-            }
+            let next: Vec<String> = stmt
+                .query_map(params![cur], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            queue.extend(next);
         }
     }
     Ok(false)
@@ -1344,9 +1254,15 @@ fn record_audit(
     op_kind: &str,
     before: Option<&Claim>,
     after: &Claim,
+    redact_snapshots: bool,
 ) -> Result<()> {
-    let before_json = before.map(serde_json::to_string).transpose()?;
-    let after_json = serde_json::to_string(after)?;
+    let before_json = (!redact_snapshots)
+        .then(|| before.map(serde_json::to_string).transpose())
+        .transpose()?
+        .flatten();
+    let after_json = (!redact_snapshots)
+        .then(|| serde_json::to_string(after))
+        .transpose()?;
     tx.execute(
         "INSERT INTO audit_log(batch_id, op_kind, claim_id, actor_role, actor_id, reason,
                                before_rev, after_rev, before_json, after_json, created_at_ms)
@@ -1361,7 +1277,7 @@ fn record_audit(
             before.map(|c| c.rev as i64),
             after.rev as i64,
             before_json.as_deref(),
-            &after_json,
+            after_json.as_deref(),
             actx.now
         ],
     )?;

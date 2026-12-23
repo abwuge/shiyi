@@ -28,6 +28,9 @@ jobs:
       - name: Check formatting
         if: matrix.os == 'ubuntu-latest'
         run: cargo fmt --all -- --check
+      - name: Check LOC and test budgets
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 scripts/check_loc.py
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings
       - name: Run tests
@@ -41,7 +44,7 @@ jobs:
       - name: Lint install and release scripts
         run: |
           shellcheck scripts/install.sh
-          python3 -m py_compile .github/scripts/release_notes.py
+          python3 -m py_compile .github/scripts/release_notes.py scripts/check_loc.py
           pwsh -NoProfile -Command '
             $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile("scripts/install.ps1", [ref]$null, [ref]$errors)

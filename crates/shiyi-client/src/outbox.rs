@@ -16,7 +16,6 @@ impl OfflineOutbox {
     pub fn load(path: &Path) -> Self {
         load_json_or_default(path)
     }
-
     pub fn save(&self, path: &Path) {
         save_json_atomic(path, self);
     }

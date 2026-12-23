@@ -1,8 +1,5 @@
 mod auth;
-mod embed;
-mod invocations;
 mod mcp;
-mod oauth;
 
 use std::{convert::Infallible, net::SocketAddr, path::PathBuf, sync::Arc, time::Instant};
 
@@ -27,12 +24,15 @@ use shiyi_core::{
 use tokio::sync::broadcast;
 use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 
+use shiyi_embed::{EmbeddingConfig, OpenAiEmbedder};
+use shiyi_oauth::{OAuth, random_token};
+use shiyi_telemetry::{
+    InvocationLogger, InvocationQuery, InvocationRecord, summarize_resolve_plan,
+};
+
 use crate::{
-    auth::{AuthGuard, CallerIdentity, random_token},
-    embed::{EmbeddingConfig, OpenAiEmbedder},
-    invocations::{InvocationLogger, InvocationQuery, InvocationRecord, summarize_resolve_plan},
+    auth::{AuthGuard, CallerIdentity},
     mcp::handle_mcp_request,
-    oauth::OAuth,
 };
 
 #[derive(Parser)]
@@ -155,10 +155,13 @@ struct StatsQuery {
 }
 
 fn default_ns() -> String {
-    DEFAULT_NAMESPACE.to_string()
+    DEFAULT_NAMESPACE.into()
 }
 fn default_limit() -> usize {
     20
+}
+fn non_empty(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 #[tokio::main]
@@ -168,133 +171,119 @@ async fn main() {
             println!("SHIYI_API_TOKEN={}", random_token("shiyi_live_"));
             println!("SHIYI_OAUTH_PASSWORD={}", random_token("shiyi_key_"));
         }
-        Command::Serve(args) => {
-            let ServeArgs {
-                listen,
-                data_dir,
-                api_token,
-                public_base_url,
-                oauth_password,
-                trust_proxy,
-                embedding_url,
-                embedding_api_key,
-                embedding_model,
-                embedding_dimensions,
-                embedding_timeout_ms,
-                invocation_log_retention_days,
-            } = *args;
-            if !listen.ip().is_loopback() && !trust_proxy {
-                eprintln!("Refusing non-loopback bind {listen} without --trust-proxy.");
-                std::process::exit(2);
-            }
-            std::fs::create_dir_all(&data_dir).expect("create data_dir");
-            let mut engine = MemoryEngine::open(data_dir.join("shiyi.db")).expect("open db");
-            let invocations = if invocation_log_retention_days > 0 {
-                Some(Arc::new(
-                    InvocationLogger::open(
-                        data_dir.join("invocations.db"),
-                        invocation_log_retention_days,
-                    )
-                    .expect("open invocations db"),
-                ))
-            } else {
-                None
-            };
-            let active_embed_model = match (embedding_url, embedding_api_key, embedding_model) {
-                (Some(url), Some(api_key), Some(model))
-                    if !url.trim().is_empty()
-                        && !api_key.trim().is_empty()
-                        && !model.trim().is_empty() =>
-                {
-                    let cfg = EmbeddingConfig {
-                        url: url.trim().to_string(),
-                        api_key: api_key.trim().to_string(),
-                        model: model.trim().to_string(),
-                        dimensions: embedding_dimensions.filter(|&d| d > 0),
-                        timeout_ms: embedding_timeout_ms.max(100),
-                    };
-                    let key = cfg.model_key();
-                    let embedder = OpenAiEmbedder::new(cfg, tokio::runtime::Handle::current())
-                        .expect("init embedder");
-                    engine = engine.with_embedder(Arc::new(embedder));
-                    Some(key)
-                }
-                _ => None,
-            };
-            let engine = Arc::new(engine);
-            if let Some(ref model_key) = active_embed_model {
-                let eng = engine.clone();
-                let m = model_key.clone();
-                tokio::spawn(async move {
-                    match tokio::task::spawn_blocking(move || eng.backfill_embeddings(25)).await {
-                        Ok(Ok(n)) => eprintln!("embedding backfill indexed {n} claims (model={m})"),
-                        Ok(Err(e)) => eprintln!("embedding backfill failed (model={m}): {e}"),
-                        Err(e) => eprintln!("embedding backfill task error: {e}"),
-                    }
-                });
-            }
-            let oauth = match (public_base_url, oauth_password) {
-                (Some(base), Some(pass)) if !base.trim().is_empty() && !pass.trim().is_empty() => {
-                    Some(Arc::new(
-                        OAuth::open(&base, Arc::from(pass), data_dir.join("oauth-state.json"))
-                            .expect("init OAuth"),
-                    ))
-                }
-                _ => None,
-            };
-            let oauth_enabled = oauth.is_some();
-            let invocation_logging = invocations.is_some();
-            let state = Arc::new(AppState {
-                engine,
-                invocations,
-                auth: Arc::new(AuthGuard::new(api_token, oauth.clone())),
-                oauth_enabled,
-                embedding_model: active_embed_model.clone(),
-                events_tx: broadcast::channel(256).0,
-                data_dir,
-            });
-            let protected = Router::new()
-                .route("/v1/resolve", post(v1_resolve))
-                .route("/v1/propose-batch", post(v1_propose_batch))
-                .route("/v1/explain", post(v1_explain))
-                .route("/v1/undo-batch", post(v1_undo_batch))
-                .route("/v1/search", post(v1_search))
-                .route("/v1/claims/lookup", post(v1_lookup))
-                .route("/v1/claims/{id}/{action}", post(v1_transition))
-                .route("/v1/maintain", post(v1_maintain))
-                .route("/v1/changes", get(v1_changes))
-                .route("/v1/invocations", get(v1_invocations_list))
-                .route("/v1/invocations/stats", get(v1_invocations_stats))
-                .route("/v1/events", get(v1_events))
-                .route("/v1/snapshot", post(v1_snapshot))
-                .route(
-                    "/mcp",
-                    post(mcp_post).delete(|| async { StatusCode::NO_CONTENT }),
-                )
-                .layer(middleware::from_fn_with_state(state.clone(), require_auth))
-                .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
-                .with_state(state.clone());
-
-            let mut app = Router::new()
-                .route("/healthz", get(healthz))
-                .with_state(state)
-                .merge(protected);
-            if let Some(o) = oauth {
-                app = app.merge(o.router());
-            }
-            let listener = tokio::net::TcpListener::bind(listen).await.expect("bind");
-            eprintln!(
-                "shiyid listening on {listen} (oauth={oauth_enabled}, embedding={}, invocation_log={invocation_logging})",
-                active_embed_model.as_deref().unwrap_or("disabled")
-            );
-            axum::serve(listener, app)
-                .with_graceful_shutdown(async {
-                    let _ = tokio::signal::ctrl_c().await;
-                })
-                .await
-                .expect("serve");
-        }
+        Command::Serve(args) => serve(*args).await,
     }
+}
+
+async fn serve(a: ServeArgs) {
+    if !a.listen.ip().is_loopback() && !a.trust_proxy {
+        eprintln!(
+            "Refusing non-loopback bind {} without --trust-proxy.",
+            a.listen
+        );
+        std::process::exit(2);
+    }
+    std::fs::create_dir_all(&a.data_dir).expect("create data_dir");
+    let mut engine = MemoryEngine::open(a.data_dir.join("shiyi.db")).expect("open db");
+    let invocations = (a.invocation_log_retention_days > 0).then(|| {
+        Arc::new(
+            InvocationLogger::open(
+                a.data_dir.join("invocations.db"),
+                a.invocation_log_retention_days,
+            )
+            .expect("open invocations db"),
+        )
+    });
+    let active_embed_model = match (
+        non_empty(a.embedding_url),
+        non_empty(a.embedding_api_key),
+        non_empty(a.embedding_model),
+    ) {
+        (Some(url), Some(api_key), Some(model)) => {
+            let cfg = EmbeddingConfig {
+                url,
+                api_key,
+                model,
+                dimensions: a.embedding_dimensions.filter(|&d| d > 0),
+                timeout_ms: a.embedding_timeout_ms.max(100),
+            };
+            let key = cfg.model_key();
+            let emb =
+                OpenAiEmbedder::new(cfg, tokio::runtime::Handle::current()).expect("init embedder");
+            engine = engine.with_embedder(Arc::new(emb));
+            Some(key)
+        }
+        _ => None,
+    };
+    let engine = Arc::new(engine);
+    if let Some(m) = active_embed_model.clone() {
+        let eng = engine.clone();
+        tokio::spawn(async move {
+            match tokio::task::spawn_blocking(move || eng.backfill_embeddings(25)).await {
+                Ok(Ok(n)) => eprintln!("embedding backfill indexed {n} claims (model={m})"),
+                Ok(Err(e)) => eprintln!("embedding backfill failed (model={m}): {e}"),
+                Err(e) => eprintln!("embedding backfill task error: {e}"),
+            }
+        });
+    }
+    let oauth = match (non_empty(a.public_base_url), non_empty(a.oauth_password)) {
+        (Some(base), Some(pass)) => Some(Arc::new(
+            OAuth::open(&base, Arc::from(pass), a.data_dir.join("oauth-state.json"))
+                .expect("init OAuth"),
+        )),
+        _ => None,
+    };
+    let (oauth_enabled, inv_on) = (oauth.is_some(), invocations.is_some());
+    let state = Arc::new(AppState {
+        engine,
+        invocations,
+        auth: Arc::new(AuthGuard::new(a.api_token, oauth.clone())),
+        oauth_enabled,
+        embedding_model: active_embed_model.clone(),
+        events_tx: broadcast::channel(256).0,
+        data_dir: a.data_dir,
+    });
+    let protected = Router::new()
+        .route("/v1/resolve", post(v1_resolve))
+        .route("/v1/propose-batch", post(v1_propose_batch))
+        .route("/v1/explain", post(v1_explain))
+        .route("/v1/undo-batch", post(v1_undo_batch))
+        .route("/v1/search", post(v1_search))
+        .route("/v1/claims/lookup", post(v1_lookup))
+        .route("/v1/claims/{id}/{action}", post(v1_transition))
+        .route("/v1/maintain", post(v1_maintain))
+        .route("/v1/changes", get(v1_changes))
+        .route("/v1/invocations", get(v1_invocations_list))
+        .route("/v1/invocations/stats", get(v1_invocations_stats))
+        .route("/v1/events", get(v1_events))
+        .route("/v1/snapshot", post(v1_snapshot))
+        .route(
+            "/mcp",
+            post(mcp_post).delete(|| async { StatusCode::NO_CONTENT }),
+        )
+        .layer(middleware::from_fn_with_state(state.clone(), require_auth))
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+        .with_state(state.clone());
+
+    let mut app = Router::new()
+        .route("/healthz", get(healthz))
+        .with_state(state)
+        .merge(protected);
+    if let Some(o) = oauth {
+        app = app.merge(o.router());
+    }
+    let listener = tokio::net::TcpListener::bind(a.listen).await.expect("bind");
+    eprintln!(
+        "shiyid listening on {} (oauth={oauth_enabled}, embedding={}, invocation_log={inv_on})",
+        a.listen,
+        active_embed_model.as_deref().unwrap_or("disabled")
+    );
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+        .expect("serve");
 }
 
 async fn require_auth(State(s): State<Arc<AppState>>, mut req: Request, next: Next) -> Response {
@@ -309,12 +298,8 @@ async fn require_auth(State(s): State<Arc<AppState>>, mut req: Request, next: Ne
 
 async fn healthz(State(s): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({
-        "status": "ok",
-        "service": "shiyid",
-        "version": shiyi_core::VERSION,
-        "protocol_version": 1,
-        "oauth_enabled": s.oauth_enabled,
-        "embedding_model": s.embedding_model,
+        "status": "ok", "service": "shiyid", "version": shiyi_core::VERSION, "protocol_version": 1,
+        "oauth_enabled": s.oauth_enabled, "embedding_model": s.embedding_model,
         "invocation_logging": s.invocations.is_some()
     }))
 }
@@ -329,12 +314,10 @@ fn core_err_status(err: &CoreError) -> StatusCode {
     }
 }
 
-async fn run_core<T, F>(eng: Arc<MemoryEngine>, f: F) -> Response
-where
-    T: Serialize + Send + 'static,
-    F: FnOnce(&MemoryEngine) -> shiyi_core::Result<T> + Send + 'static,
-{
-    match tokio::task::spawn_blocking(move || f(&eng)).await {
+fn core_result_resp<T: Serialize>(
+    res: Result<shiyi_core::Result<T>, tokio::task::JoinError>,
+) -> Response {
+    match res {
         Ok(Ok(val)) => Json(val).into_response(),
         Ok(Err(err)) => (
             core_err_status(&err),
@@ -356,47 +339,65 @@ where
     F: FnOnce(&MemoryEngine) -> shiyi_core::Result<T> + Send + 'static,
     M: FnOnce(&T, &mut InvocationRecord) + Send + 'static,
 {
-    let start = Instant::now();
-    let eng = state.engine.clone();
-    let logger = state.invocations.clone();
-    match tokio::task::spawn_blocking(move || {
-        let res = f(&eng);
-        match &res {
-            Ok(val) => {
-                rec.status_code = 200;
-                rec.ok = true;
-                summarize(val, &mut rec);
+    let (start, eng, logger) = (
+        Instant::now(),
+        state.engine.clone(),
+        state.invocations.clone(),
+    );
+    core_result_resp(
+        tokio::task::spawn_blocking(move || {
+            let res = f(&eng);
+            match &res {
+                Ok(val) => {
+                    rec.status_code = 200;
+                    rec.ok = true;
+                    summarize(val, &mut rec);
+                }
+                Err(err) => {
+                    rec.status_code = core_err_status(err).as_u16();
+                    rec.ok = false;
+                    rec.error_message = Some(err.to_string());
+                }
             }
-            Err(err) => {
-                rec.status_code = core_err_status(err).as_u16();
-                rec.ok = false;
-                rec.error_message = Some(err.to_string());
+            rec.latency_ms = start.elapsed().as_millis() as u64;
+            if let Some(inv) = logger {
+                inv.record(rec);
             }
-        }
-        rec.latency_ms = start.elapsed().as_millis() as u64;
-        if let Some(inv) = logger {
-            inv.record(rec);
-        }
-        res
-    })
-    .await
-    {
-        Ok(Ok(val)) => Json(val).into_response(),
-        Ok(Err(err)) => (
-            core_err_status(&err),
-            Json(json!({ "error": err.to_string() })),
+            res
+        })
+        .await,
+    )
+}
+
+async fn run_inv<T, F>(state: &AppState, f: F) -> Response
+where
+    T: Serialize + Send + 'static,
+    F: FnOnce(&InvocationLogger) -> Result<T, String> + Send + 'static,
+{
+    let Some(inv) = state.invocations.clone() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "invocation logging is disabled" })),
+        )
+            .into_response();
+    };
+    match tokio::task::spawn_blocking(move || f(&inv)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
         )
             .into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
 
-fn rest_rec(operation: &str, caller: &CallerIdentity, namespace: &str) -> InvocationRecord {
+fn rest_rec(op: &str, caller: &CallerIdentity, ns: &str) -> InvocationRecord {
     InvocationRecord {
         transport: "rest".into(),
-        operation: operation.into(),
+        operation: op.into(),
         caller_id: caller.caller_id.clone(),
-        namespace: namespace.into(),
+        namespace: ns.into(),
         meta: json!({}),
         ..InvocationRecord::default()
     }
@@ -410,15 +411,15 @@ async fn v1_resolve(
     let mut rec = rest_rec("resolve", &c, &b.context.scope.namespace);
     rec.project = b.context.scope.project.clone();
     rec.agent = b.context.scope.agent.clone();
-    rec.event_kind = Some(b.event.kind.as_str().to_string());
+    rec.event_kind = Some(b.event.kind.as_str().into());
     rec.tool_name = b.event.tool_name.clone();
     rec.query_text = b.event.text.clone();
     run_logged(
         s,
         rec,
         move |e| e.resolve(&b.context, &b.event),
-        |plan, r| {
-            let (cnt, uris, meta) = summarize_resolve_plan(plan);
+        |p, r| {
+            let (cnt, uris, meta) = summarize_resolve_plan(p);
             r.result_count = cnt;
             r.returned_uris = uris;
             r.meta = meta;
@@ -439,9 +440,9 @@ async fn v1_explain(
         s,
         rec,
         move |e| e.explain(&b.query, &b.context, None),
-        |report, r| {
-            r.result_count = report.entries.len();
-            r.returned_uris = report
+        |rep, r| {
+            r.result_count = rep.entries.len();
+            r.returned_uris = rep
                 .entries
                 .iter()
                 .take(20)
@@ -477,9 +478,9 @@ async fn v1_search(
                 b.limit,
             )
         },
-        |claims, r| {
-            r.result_count = claims.len();
-            r.returned_uris = claims.iter().take(20).map(|cl| cl.uri.clone()).collect();
+        |cl, r| {
+            r.result_count = cl.len();
+            r.returned_uris = cl.iter().take(20).map(|x| x.uri.clone()).collect();
         },
     )
     .await
@@ -496,9 +497,9 @@ async fn v1_lookup(
         s,
         rec,
         move |e| e.get_claim(&b.id_or_uri, &b.namespace),
-        |detail, r| {
+        |d, r| {
             r.result_count = 1;
-            r.returned_uris = vec![detail.claim.uri.clone()];
+            r.returned_uris = vec![d.claim.uri.clone()];
         },
     )
     .await
@@ -512,10 +513,12 @@ async fn v1_propose_batch(
     if b.actor_id.is_empty() || b.actor_id == "agent" {
         b.actor_id = c.caller_id.clone();
     }
-    let rec = rest_rec("propose", &c, &b.namespace);
-    let actor_role = b.actor_role.as_str().to_string();
-    let proposal_count = b.proposals.len();
-    let tx = s.events_tx.clone();
+    let (rec, role, n, tx) = (
+        rest_rec("propose", &c, &b.namespace),
+        b.actor_role.as_str().to_string(),
+        b.proposals.len(),
+        s.events_tx.clone(),
+    );
     run_logged(
         s,
         rec,
@@ -528,12 +531,8 @@ async fn v1_propose_batch(
         },
         move |res, r| {
             r.result_count = res.outcomes.len();
-            r.meta = json!({
-                "batch_id": res.batch_id,
-                "actor_role": actor_role,
-                "proposal_count": proposal_count,
-                "verdicts": res.outcomes.iter().map(|o| o.verdict.as_str()).collect::<Vec<_>>(),
-            });
+            r.meta = json!({ "batch_id": res.batch_id, "actor_role": role, "proposal_count": n,
+            "verdicts": res.outcomes.iter().map(|o| o.verdict.as_str()).collect::<Vec<_>>() });
         },
     )
     .await
@@ -546,8 +545,7 @@ async fn v1_undo_batch(
 ) -> Response {
     let mut rec = rest_rec("undo", &c, DEFAULT_NAMESPACE);
     rec.query_text = Some(b.batch_id.clone());
-    let actor = b.actor_id.unwrap_or(c.caller_id);
-    let tx = s.events_tx.clone();
+    let (actor, tx) = (b.actor_id.unwrap_or(c.caller_id), s.events_tx.clone());
     run_logged(
         s,
         rec,
@@ -581,9 +579,7 @@ async fn v1_transition(
     };
     let mut rec = rest_rec("lifecycle", &c, DEFAULT_NAMESPACE);
     rec.query_text = Some(format!("{action}:{id}"));
-    let actor = b.actor_id.unwrap_or(c.caller_id);
-    let tx = s.events_tx.clone();
-    let act_name = action.clone();
+    let (actor, tx) = (b.actor_id.unwrap_or(c.caller_id), s.events_tx.clone());
     run_logged(
         s,
         rec,
@@ -598,7 +594,7 @@ async fn v1_transition(
         move |claim, r| {
             r.result_count = 1;
             r.returned_uris = vec![claim.uri.clone()];
-            r.meta = json!({ "action": act_name });
+            r.meta = json!({ "action": action });
         },
     )
     .await
@@ -615,11 +611,10 @@ async fn v1_maintain(
             let _ = tokio::task::spawn_blocking(move || eng.backfill_embeddings(25)).await;
         });
     }
-    let rec = rest_rec("maintain", &c, DEFAULT_NAMESPACE);
     let pruned_inv = s.invocations.as_ref().map_or(0, |inv| inv.prune());
     run_logged(
         s,
-        rec,
+        rest_rec("maintain", &c, DEFAULT_NAMESPACE),
         move |e| e.maintain(b.undo_retention_days),
         move |_, r| {
             r.meta = json!({ "pruned_invocations": pruned_inv });
@@ -650,44 +645,17 @@ async fn v1_invocations_list(
     State(s): State<Arc<AppState>>,
     Query(q): Query<InvocationQuery>,
 ) -> Response {
-    let Some(inv) = s.invocations.clone() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "invocation logging is disabled" })),
-        )
-            .into_response();
-    };
-    match tokio::task::spawn_blocking(move || inv.list(&q)).await {
-        Ok(Ok(entries)) => Json(json!({ "entries": entries })).into_response(),
-        Ok(Err(e)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e })),
-        )
-            .into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+    run_inv(&s, move |inv| {
+        inv.list(&q).map(|entries| json!({ "entries": entries }))
+    })
+    .await
 }
 
 async fn v1_invocations_stats(
     State(s): State<Arc<AppState>>,
     Query(q): Query<StatsQuery>,
 ) -> Response {
-    let Some(inv) = s.invocations.clone() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "invocation logging is disabled" })),
-        )
-            .into_response();
-    };
-    match tokio::task::spawn_blocking(move || inv.stats(q.since_ms, q.top_n)).await {
-        Ok(Ok(stats)) => Json(stats).into_response(),
-        Ok(Err(e)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e })),
-        )
-            .into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+    run_inv(&s, move |inv| inv.stats(q.since_ms, q.top_n)).await
 }
 
 async fn v1_events(
@@ -707,14 +675,18 @@ async fn v1_snapshot(
     if !c.is_admin {
         return (StatusCode::FORBIDDEN, "admin token required").into_response();
     }
-    let dest = s
-        .data_dir
-        .join(format!("snapshot-{}.db", uuid::Uuid::now_v7()));
-    run_core(s.engine.clone(), move |e| {
-        e.export_snapshot(&dest)?;
-        Ok(json!({ "snapshot_path": dest.display().to_string() }))
-    })
-    .await
+    let (eng, dest) = (
+        s.engine.clone(),
+        s.data_dir
+            .join(format!("snapshot-{}.db", uuid::Uuid::now_v7())),
+    );
+    core_result_resp(
+        tokio::task::spawn_blocking(move || {
+            eng.export_snapshot(&dest)?;
+            Ok(json!({ "snapshot_path": dest.display().to_string() }))
+        })
+        .await,
+    )
 }
 
 async fn mcp_post(

@@ -80,7 +80,6 @@ impl ClientLedgerState {
     pub fn load(path: &Path) -> Self {
         load_json_or_default(path)
     }
-
     pub fn save(&self, path: &Path) {
         save_json_atomic(path, self);
     }
@@ -127,13 +126,17 @@ impl ClientLedgerState {
             .entry(session_id.to_string())
             .or_insert_with(|| (compaction_epoch, BTreeMap::new()));
         if entry.0 != compaction_epoch {
-            entry.0 = compaction_epoch;
-            entry.1.clear();
+            *entry = (compaction_epoch, BTreeMap::new());
         }
         let delivered_map = &mut entry.1;
         let ts = now_ms();
-        let make_rec =
-            |item: &PlannedItem, status: DeliveryStatus, reason: String| DeliveryRecord {
+        let (mut lines, mut delivered_ids, mut truncated_ids, mut tokens_used) =
+            (Vec::new(), Vec::new(), Vec::new(), 0usize);
+        let mut record = |item: &PlannedItem, status: DeliveryStatus, reason: String| {
+            if self.delivery_log.len() >= MAX_DELIVERY_LOG {
+                self.delivery_log.pop_front();
+            }
+            self.delivery_log.push_back(DeliveryRecord {
                 event_id: plan.event_id.clone(),
                 session_id: session_id.to_string(),
                 compaction_epoch,
@@ -143,13 +146,8 @@ impl ClientLedgerState {
                 status,
                 reason,
                 timestamp_ms: ts,
-            };
-
-        let mut lines = Vec::new();
-        let mut delivered_ids = Vec::new();
-        let mut truncated_ids = Vec::new();
-        let mut tokens_used = 0usize;
-        let mut log_batch = Vec::new();
+            });
+        };
 
         for item in plan.required.iter().chain(plan.suggestions.iter()) {
             self.cached_items
@@ -158,11 +156,11 @@ impl ClientLedgerState {
                 || (event_kind == EventKind::ToolResult && item.is_diagnostic)
                 || item.directive_level == DirectiveLevel::MandatoryBlock;
             if delivered_map.get(&item.claim_id) == Some(&item.rev) && !allow_re_remind {
-                log_batch.push(make_rec(
+                record(
                     item,
                     DeliveryStatus::Deduplicated,
                     "already delivered in epoch".into(),
-                ));
+                );
                 continue;
             }
             let line = format!(
@@ -177,39 +175,26 @@ impl ClientLedgerState {
                 && item.directive_level != DirectiveLevel::MandatoryBlock
             {
                 truncated_ids.push(item.claim_id.clone());
-                log_batch.push(make_rec(
+                record(
                     item,
                     DeliveryStatus::TruncatedBudget,
                     format!("exceeded budget ({token_budget})"),
-                ));
+                );
                 continue;
             }
             tokens_used += est;
             delivered_map.insert(item.claim_id.clone(), item.rev);
             delivered_ids.push(item.claim_id.clone());
             lines.push(line);
-            log_batch.push(make_rec(
-                item,
-                DeliveryStatus::Delivered,
-                item.reasons.join(", "),
-            ));
+            record(item, DeliveryStatus::Delivered, item.reasons.join(", "));
         }
 
-        for rec in log_batch {
-            if self.delivery_log.len() >= MAX_DELIVERY_LOG {
-                self.delivery_log.pop_front();
-            }
-            self.delivery_log.push_back(rec);
-        }
-
-        let prompt_block = (!lines.is_empty()).then(|| {
-            let hdr = if stale_cache {
-                "[Shiyi memory (offline cache)]"
-            } else {
-                "[Shiyi memory]"
-            };
-            format!("{hdr}\n{}", lines.join("\n"))
-        });
+        let hdr = if stale_cache {
+            "[Shiyi memory (offline cache)]"
+        } else {
+            "[Shiyi memory]"
+        };
+        let prompt_block = (!lines.is_empty()).then(|| format!("{hdr}\n{}", lines.join("\n")));
 
         PackedDelivery {
             event_id: plan.event_id.clone(),
@@ -227,14 +212,14 @@ impl ClientLedgerState {
         self.delivery_log
             .iter()
             .rev()
-            .filter(|r| r.claim_id == claim_id && event_id.is_none_or(|eid| r.event_id == eid))
+            .filter(|r| r.claim_id == claim_id && event_id.is_none_or(|e| r.event_id == e))
             .take(5)
             .cloned()
             .collect()
     }
 
     pub fn cached_boot_plan(&self, event_id: String) -> ContextPlan {
-        let mut required: Vec<PlannedItem> = self
+        let mut required: Vec<_> = self
             .cached_items
             .values()
             .filter(|i| i.is_boot)

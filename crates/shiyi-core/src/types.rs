@@ -65,46 +65,43 @@ impl Default for Scope {
 }
 
 impl Scope {
+    fn fields(&self) -> [&Option<String>; 5] {
+        [
+            &self.user,
+            &self.project,
+            &self.workspace,
+            &self.agent,
+            &self.task,
+        ]
+    }
+
     /// Specificity count used for ranking and scope-widening checks.
     pub fn specificity(&self) -> u8 {
-        u8::from(self.user.is_some())
-            + u8::from(self.project.is_some())
-            + u8::from(self.workspace.is_some())
-            + u8::from(self.agent.is_some())
-            + u8::from(self.task.is_some())
+        self.fields().into_iter().filter(|f| f.is_some()).count() as u8
     }
 
     /// True if `self` is strictly wider than or outside `other`.
     pub fn is_wider_than(&self, other: &Scope) -> bool {
-        if self.namespace != other.namespace {
-            return true;
-        }
-        let field_widens = |next: &Option<String>, prev: &Option<String>| match (next, prev) {
-            (None, Some(_)) => true,
-            (Some(a), Some(b)) => a != b,
-            _ => false,
-        };
-        field_widens(&self.user, &other.user)
-            || field_widens(&self.project, &other.project)
-            || field_widens(&self.workspace, &other.workspace)
-            || field_widens(&self.agent, &other.agent)
-            || field_widens(&self.task, &other.task)
+        self.namespace != other.namespace
+            || self
+                .fields()
+                .into_iter()
+                .zip(other.fields())
+                .any(|(next, prev)| match (next, prev) {
+                    (None, Some(_)) => true,
+                    (Some(a), Some(b)) => a != b,
+                    _ => false,
+                })
     }
 
     /// True if this claim scope applies to the active request scope.
     pub fn matches_request(&self, req: &Scope) -> bool {
-        if self.namespace != req.namespace {
-            return false;
-        }
-        let eq_if_set = |claim_val: &Option<String>, req_val: &Option<String>| match claim_val {
-            None => true,
-            Some(c) => req_val.as_deref() == Some(c.as_str()),
-        };
-        eq_if_set(&self.user, &req.user)
-            && eq_if_set(&self.project, &req.project)
-            && eq_if_set(&self.workspace, &req.workspace)
-            && eq_if_set(&self.agent, &req.agent)
-            && eq_if_set(&self.task, &req.task)
+        self.namespace == req.namespace
+            && self
+                .fields()
+                .into_iter()
+                .zip(req.fields())
+                .all(|(c, r)| c.as_ref().is_none_or(|v| r.as_deref() == Some(v.as_str())))
     }
 }
 
@@ -187,10 +184,11 @@ pub enum ActorRole {
 }
 impl_str_enum!(ActorRole, Agent, User => "user", Agent => "agent", Organizer => "organizer", Extractor => "extractor");
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
     Boot,
+    #[default]
     UserMessage,
     ToolCall,
     ToolResult,
@@ -382,17 +380,9 @@ pub enum ProposalVerdict {
     Deferred,
     Expired,
 }
-
-impl ProposalVerdict {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Accepted => "accepted",
-            Self::Rejected => "rejected",
-            Self::Deferred => "deferred",
-            Self::Expired => "expired",
-        }
-    }
-}
+impl_str_enum!(ProposalVerdict, Rejected,
+    Accepted => "accepted", Rejected => "rejected", Deferred => "deferred", Expired => "expired",
+);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProposalOutcome {
@@ -445,7 +435,7 @@ pub struct ResolveContext {
     pub max_items: Option<usize>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ResolveEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_id: Option<String>,

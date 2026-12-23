@@ -2,7 +2,8 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
@@ -19,9 +20,20 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use url::Url;
 
-use crate::auth::{now_secs, random_token};
-
 pub const OAUTH_SCOPE: &str = "mcp:tools";
+
+pub fn random_token(prefix: &str) -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("OS randomness required");
+    format!("{prefix}{}", URL_SAFE_NO_PAD.encode(bytes))
+}
+
+pub fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
 const RESOURCE_META_PATH: &str = "/.well-known/oauth-protected-resource";
 const CODE_TTL_SECS: u64 = 600;
 const ACCESS_TTL_SECS: u64 = 3600;
@@ -46,7 +58,6 @@ struct FlowState {
 struct Persisted {
     resource: String,
     clients: HashMap<String, Vec<String>>,
-    /// Map of token hash -> (client_id, expires_epoch_secs).
     access: HashMap<String, (String, u64)>,
     refresh: HashMap<String, (String, u64)>,
 }
@@ -153,12 +164,16 @@ impl OAuth {
     }
 
     pub fn accepts(&self, token: &str) -> Option<String> {
-        let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        g.persisted
+        self.lock()
+            .persisted
             .access
             .get(&hash_b64(token))
             .filter(|(_, exp)| *exp > now_secs())
             .map(|(cid, _)| cid.clone())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, FlowState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn valid_target(&self, resource: Option<&str>, scope: Option<&str>) -> bool {
@@ -222,10 +237,8 @@ async fn protected_resource(State(oauth): State<Arc<OAuth>>) -> Response {
     json_resp(
         StatusCode::OK,
         json!({
-            "resource": oauth.resource,
-            "authorization_servers": [oauth.issuer],
-            "scopes_supported": [OAUTH_SCOPE],
-            "bearer_methods_supported": ["header"]
+            "resource": oauth.resource, "authorization_servers": [oauth.issuer],
+            "scopes_supported": [OAUTH_SCOPE], "bearer_methods_supported": ["header"]
         }),
     )
 }
@@ -263,7 +276,7 @@ async fn register(State(oauth): State<Arc<OAuth>>, Json(body): Json<RegisterReq>
     {
         return err_resp("invalid_redirect_uri");
     }
-    let mut state = oauth.state.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = oauth.lock();
     let existing = state
         .persisted
         .clients
@@ -295,7 +308,7 @@ async fn register(State(oauth): State<Arc<OAuth>>, Json(body): Json<RegisterReq>
 }
 
 async fn authorize(State(oauth): State<Arc<OAuth>>, Query(req): Query<AuthorizeQuery>) -> Response {
-    let mut state = oauth.state.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = oauth.lock();
     if !state
         .persisted
         .clients
@@ -314,17 +327,13 @@ async fn authorize(State(oauth): State<Arc<OAuth>>, Query(req): Query<AuthorizeQ
     if !oauth.valid_target(req.resource.as_deref(), req.scope.as_deref()) {
         return callback(&oauth, &req, "error", "invalid_target");
     }
-    let id = random_token("req_");
-    let origin = Url::parse(&req.redirect_uri)
-        .unwrap()
-        .origin()
-        .ascii_serialization();
-    let redir = req.redirect_uri.clone();
     let now = now_secs();
     state.consent.retain(|_, p| p.expires > now);
     if state.consent.len() >= 128 {
         return callback(&oauth, &req, "error", "temporarily_unavailable");
     }
+    let id = random_token("req_");
+    let redir = req.redirect_uri.clone();
     state.consent.insert(
         id.clone(),
         Pending {
@@ -332,10 +341,14 @@ async fn authorize(State(oauth): State<Arc<OAuth>>, Query(req): Query<AuthorizeQ
             expires: now + CODE_TTL_SECS,
         },
     );
-    consent_page(&origin, &id, &redir, false)
+    consent_page(&id, &redir, false)
 }
 
-fn consent_page(origin: &str, req_id: &str, redirect_uri: &str, retry: bool) -> Response {
+fn consent_page(req_id: &str, redirect_uri: &str, retry: bool) -> Response {
+    let origin = Url::parse(redirect_uri)
+        .unwrap()
+        .origin()
+        .ascii_serialization();
     let err = if retry {
         r#"<div class="error" role="alert">Invalid access key. Try again.</div>"#
     } else {
@@ -349,15 +362,12 @@ fn consent_page(origin: &str, req_id: &str, redirect_uri: &str, retry: bool) -> 
     let csp = format!(
         "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' {origin}"
     );
-    let mut resp = (
-        if retry {
-            StatusCode::UNAUTHORIZED
-        } else {
-            StatusCode::OK
-        },
-        Html(html),
-    )
-        .into_response();
+    let status = if retry {
+        StatusCode::UNAUTHORIZED
+    } else {
+        StatusCode::OK
+    };
+    let mut resp = (status, Html(html)).into_response();
     let h = resp.headers_mut();
     h.insert(
         header::CONTENT_SECURITY_POLICY,
@@ -372,7 +382,7 @@ fn consent_page(origin: &str, req_id: &str, redirect_uri: &str, retry: bool) -> 
 }
 
 async fn consent(State(oauth): State<Arc<OAuth>>, Form(form): Form<ConsentForm>) -> Response {
-    let mut state = oauth.state.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = oauth.lock();
     let now = now_secs();
     state.consent.retain(|_, p| p.expires > now);
     let Some(pending) = state.consent.get(&form.request) else {
@@ -381,11 +391,7 @@ async fn consent(State(oauth): State<Arc<OAuth>>, Form(form): Form<ConsentForm>)
     if form.decision == "approve"
         && !bool::from(form.password.as_bytes().ct_eq(oauth.password.as_bytes()))
     {
-        let origin = Url::parse(&pending.request.redirect_uri)
-            .unwrap()
-            .origin()
-            .ascii_serialization();
-        return consent_page(&origin, &form.request, &pending.request.redirect_uri, true);
+        return consent_page(&form.request, &pending.request.redirect_uri, true);
     }
     let mut pending = state.consent.remove(&form.request).unwrap();
     if form.decision != "approve" {
@@ -424,7 +430,7 @@ async fn exchange(State(oauth): State<Arc<OAuth>>, Form(grant): Form<TokenForm>)
         return err_resp("invalid_target");
     }
     let now = now_secs();
-    let mut state = oauth.state.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = oauth.lock();
     let mut next = state.persisted.clone();
     next.access.retain(|_, (_, exp)| *exp > now);
     next.refresh.retain(|_, (_, exp)| *exp > now);
@@ -471,8 +477,7 @@ async fn exchange(State(oauth): State<Arc<OAuth>>, Form(grant): Form<TokenForm>)
         _ => return err_resp("unsupported_grant_type"),
     };
 
-    let access = random_token("shiyi_at_");
-    let refresh = random_token("shiyi_rt_");
+    let (access, refresh) = (random_token("shiyi_at_"), random_token("shiyi_rt_"));
     next.access.insert(
         hash_b64(&access),
         (grant.client_id.clone(), now + ACCESS_TTL_SECS),
@@ -498,7 +503,7 @@ async fn exchange(State(oauth): State<Arc<OAuth>>, Form(grant): Form<TokenForm>)
 }
 
 async fn revoke(State(oauth): State<Arc<OAuth>>, Form(form): Form<RevokeForm>) -> Response {
-    let mut state = oauth.state.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = oauth.lock();
     let key = hash_b64(&form.token);
     let mut next = state.persisted.clone();
     if (next.access.remove(&key).is_some() | next.refresh.remove(&key).is_some())

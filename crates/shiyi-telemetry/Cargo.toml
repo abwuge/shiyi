@@ -1,0 +1,14 @@
+[package]
+name = "shiyi-telemetry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+authors.workspace = true
+description = "SQLite invocation logging and retrieval telemetry aggregation for Shiyi (拾遗)"
+
+[dependencies]
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shiyi-core = { path = "../shiyi-core" }

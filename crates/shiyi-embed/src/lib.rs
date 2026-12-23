@@ -25,10 +25,8 @@ pub struct EmbeddingConfig {
 
 impl EmbeddingConfig {
     pub fn model_key(&self) -> String {
-        match self.dimensions {
-            Some(dims) => format!("{}@{dims}", self.model),
-            None => self.model.clone(),
-        }
+        self.dimensions
+            .map_or_else(|| self.model.clone(), |d| format!("{}@{d}", self.model))
     }
 }
 
@@ -39,10 +37,6 @@ struct QueryCache {
 }
 
 impl QueryCache {
-    fn get(&self, key: &str) -> Option<Vec<f32>> {
-        self.map.get(key).cloned()
-    }
-
     fn insert(&mut self, key: String, vec: Vec<f32>) {
         if let Some(slot) = self.map.get_mut(&key) {
             *slot = vec;
@@ -67,15 +61,15 @@ struct EmbedRequest<'a> {
 }
 
 #[derive(Deserialize)]
-struct EmbedResponse {
-    data: Vec<EmbedItem>,
-}
-
-#[derive(Deserialize)]
 struct EmbedItem {
     #[serde(default)]
     index: usize,
     embedding: Vec<f32>,
+}
+
+#[derive(Deserialize)]
+struct EmbedResponse {
+    data: Vec<EmbedItem>,
 }
 
 pub struct OpenAiEmbedder {
@@ -112,72 +106,73 @@ impl OpenAiEmbedder {
         if inputs.is_empty() {
             return Ok(Vec::new());
         }
-        let body = EmbedRequest {
+        let payload = serde_json::to_vec(&EmbedRequest {
             model: &self.cfg.model,
             input: inputs,
             dimensions: self.cfg.dimensions,
-        };
-        let payload = serde_json::to_vec(&body)?;
+        })?;
         let max_attempts = if retry_429 {
             MAX_BATCH_RATE_LIMIT_RETRIES + 1
         } else {
             1
         };
         for attempt in 0..max_attempts {
-            let http = self.http.clone();
-            let url = self.cfg.url.clone();
-            let api_key = self.cfg.api_key.clone();
-            let bytes = payload.clone();
+            let (http, url, key, bytes) = (
+                self.http.clone(),
+                self.cfg.url.clone(),
+                self.cfg.api_key.clone(),
+                payload.clone(),
+            );
             let res = self.runtime.block_on(async move {
+                let err = |msg: String| (None, CoreError::Validation(msg));
                 let resp = http
                     .post(&url)
-                    .bearer_auth(&api_key)
+                    .bearer_auth(&key)
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
                     .timeout(timeout)
                     .body(bytes)
                     .send()
                     .await
-                    .map_err(|e| {
-                        (
-                            None,
-                            CoreError::Validation(format!("embedding http error: {e}")),
-                        )
-                    })?;
+                    .map_err(|e| err(format!("embedding http error: {e}")))?;
                 let status = resp.status();
                 if !status.is_success() {
-                    let retry_after = resp
-                        .headers()
-                        .get(reqwest::header::RETRY_AFTER)
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|s| s.parse::<u64>().ok());
-                    let text = resp.text().await.unwrap_or_default();
-                    let snippet: String = text.chars().take(200).collect();
+                    let wait = (status.as_u16() == 429).then(|| {
+                        resp.headers()
+                            .get(reqwest::header::RETRY_AFTER)
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(BATCH_RATE_LIMIT_WAIT_SECS)
+                    });
+                    let snippet: String = resp
+                        .text()
+                        .await
+                        .unwrap_or_default()
+                        .chars()
+                        .take(200)
+                        .collect();
                     return Err((
-                        (status.as_u16() == 429)
-                            .then_some(retry_after.unwrap_or(BATCH_RATE_LIMIT_WAIT_SECS)),
+                        wait,
                         CoreError::Validation(format!(
                             "embedding API returned {status}: {snippet}"
                         )),
                     ));
                 }
-                let mut parsed: EmbedResponse = resp.json().await.map_err(|e| {
-                    (
-                        None,
-                        CoreError::Validation(format!("invalid embedding json: {e}")),
-                    )
-                })?;
-                parsed.data.sort_by_key(|item| item.index);
+                let mut parsed: EmbedResponse = resp
+                    .json()
+                    .await
+                    .map_err(|e| err(format!("invalid embedding json: {e}")))?;
+                parsed.data.sort_by_key(|i| i.index);
                 Ok(parsed.data.into_iter().map(|i| i.embedding).collect())
             });
             match res {
                 Ok(vecs) => return Ok(vecs),
-                Err((Some(wait_secs), _)) if retry_429 && attempt + 1 < max_attempts => {
+                Err((Some(wait), _)) if retry_429 && attempt + 1 < max_attempts => {
                     eprintln!(
-                        "embedding batch rate-limited (429), sleeping {wait_secs}s before retry..."
+                        "embedding batch rate-limited (429), sleeping {wait}s before retry..."
                     );
-                    std::thread::sleep(Duration::from_secs(wait_secs.clamp(5, 120)));
+                    std::thread::sleep(Duration::from_secs(wait.clamp(5, 120)));
                 }
-                Err((_, err)) => return Err(err),
+                Err((_, e)) => return Err(e),
             }
         }
         Err(CoreError::Validation(
@@ -200,27 +195,32 @@ impl Embedder for OpenAiEmbedder {
             .cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .map
             .get(key)
+            .cloned()
         {
             return Ok(hit);
         }
-        let mut vecs = self.fetch_embeddings(
-            &[key.to_string()],
-            Duration::from_millis(self.cfg.timeout_ms),
-            false,
-        )?;
-        let vec = vecs
+        let vec = self
+            .fetch_embeddings(
+                &[key.into()],
+                Duration::from_millis(self.cfg.timeout_ms),
+                false,
+            )?
             .pop()
             .ok_or_else(|| CoreError::Validation("empty embedding response".into()))?;
         self.cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(key.to_string(), vec.clone());
+            .insert(key.into(), vec.clone());
         Ok(vec)
     }
 
     fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        let timeout = Duration::from_millis(self.cfg.timeout_ms.max(MIN_BATCH_TIMEOUT_MS));
-        self.fetch_embeddings(texts, timeout, true)
+        self.fetch_embeddings(
+            texts,
+            Duration::from_millis(self.cfg.timeout_ms.max(MIN_BATCH_TIMEOUT_MS)),
+            true,
+        )
     }
 }

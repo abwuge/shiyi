@@ -1,0 +1,15 @@
+[package]
+name = "shiyi-embed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+authors.workspace = true
+description = "OpenAI-compatible HTTP embedding adapter with query cache and retry for Shiyi (拾遗)"
+
+[dependencies]
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shiyi-core = { path = "../shiyi-core" }
+tokio.workspace = true

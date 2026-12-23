@@ -1,0 +1,369 @@
+[
+  {
+    "name": "memory_resolve",
+    "description": "Resolve active and conditional memories for a context and lifecycle event.",
+    "inputSchema": {
+      "type": "object",
+      "required": ["event"],
+      "properties": {
+        "context": {
+          "type": "object",
+          "description": "Execution context used for scope, path, environment, and token-budget filtering.",
+          "properties": {
+            "scope": {
+              "type": "object",
+              "description": "Visibility and matching scope for a claim or resolution request.",
+              "properties": {
+                "namespace": { "type": "string", "default": "default" },
+                "user": { "type": "string" },
+                "project": { "type": "string", "description": "Optional project slug (omit for global scope)." },
+                "workspace": { "type": "string" },
+                "agent": { "type": "string" },
+                "task": { "type": "string" }
+              }
+            },
+            "active_paths": { "type": "array", "items": { "type": "string" } },
+            "environment": { "type": "string" },
+            "l0_token_budget": { "type": "integer", "minimum": 1 },
+            "total_token_budget": { "type": "integer", "minimum": 1 },
+            "max_items": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "event": {
+          "type": "object",
+          "description": "Lifecycle event triggering memory resolution.",
+          "required": ["kind"],
+          "properties": {
+            "event_id": { "type": "string" },
+            "kind": { "type": "string", "enum": ["boot", "user_message", "tool_call", "tool_result", "pre_compact", "stop"] },
+            "text": { "type": "string", "description": "User prompt, command text, or tool error message." },
+            "tool_name": { "type": "string" },
+            "command_family": { "type": "string" },
+            "error_code": { "type": "string" },
+            "last_change_seq": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "memory_search",
+    "description": "Search or browse active memories by lexical/semantic query, optional project, or URI prefix.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": { "type": "string" },
+        "namespace": { "type": "string", "default": "default" },
+        "project": { "type": "string" },
+        "uri_prefix": { "type": "string" },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 }
+      }
+    }
+  },
+  {
+    "name": "memory_get",
+    "description": "Fetch full L2 claim body, aliases, child memories, evidence lineage, and relations by ID or URI.",
+    "inputSchema": {
+      "type": "object",
+      "required": ["id_or_uri"],
+      "properties": {
+        "id_or_uri": { "type": "string" },
+        "namespace": { "type": "string", "default": "default" }
+      }
+    }
+  },
+  {
+    "name": "memory_propose",
+    "description": "Submit one or a batch of memory proposals; returns atomic batch_id. Each proposal wraps a tagged operation under `op` (e.g. {\"op\":{\"op\":\"create\",\"draft\":{...}},\"reason\":\"...\"}).",
+    "inputSchema": {
+      "type": "object",
+      "required": ["proposals"],
+      "properties": {
+        "namespace": { "type": "string", "default": "default" },
+        "actor_role": { "type": "string", "enum": ["user", "agent", "organizer", "extractor"], "default": "agent" },
+        "actor_id": { "type": "string" },
+        "idempotency_key": { "type": "string" },
+        "proposals": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["op"],
+            "properties": {
+              "op": {
+                "type": "object",
+                "description": "Tagged operation object (discriminator field is `op`). Note the nested `proposals[].op.op` structure.",
+                "required": ["op"],
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["op", "draft"],
+                    "properties": {
+                      "op": { "const": "create" },
+                      "draft": {
+                        "type": "object",
+                        "description": "Full content and metadata for creating or superseding a claim.",
+                        "required": ["title", "cue", "source_kind"],
+                        "properties": {
+                          "uri": { "type": "string", "description": "Canonical URI such as core://projects/shiyi/example." },
+                          "scope": {
+                            "type": "object",
+                            "properties": {
+                              "namespace": { "type": "string", "default": "default" },
+                              "user": { "type": "string" },
+                              "project": { "type": "string" },
+                              "workspace": { "type": "string" },
+                              "agent": { "type": "string" },
+                              "task": { "type": "string" }
+                            }
+                          },
+                          "kind": { "type": "string", "enum": ["rule", "preference", "decision", "fact", "troubleshooting", "episode"], "default": "fact" },
+                          "source_kind": { "type": "string", "enum": ["user_explicit", "authorized_maintainer", "autonomous_extract", "untrusted_repo"] },
+                          "directive_level": { "type": "string", "enum": ["normal", "mandatory_block"], "default": "normal" },
+                          "title": { "type": "string" },
+                          "cue": { "type": "string" },
+                          "body": { "type": "string", "default": "" },
+                          "conditions": {
+                            "type": "object",
+                            "properties": {
+                              "always_boot": { "type": "boolean", "default": false },
+                              "event_kinds": { "type": "array", "items": { "type": "string", "enum": ["boot", "user_message", "tool_call", "tool_result", "pre_compact", "stop"] } },
+                              "path_globs": { "type": "array", "items": { "type": "string" } },
+                              "tools": { "type": "array", "items": { "type": "string" } },
+                              "command_families": { "type": "array", "items": { "type": "string" } },
+                              "error_codes": { "type": "array", "items": { "type": "string" } },
+                              "environments": { "type": "array", "items": { "type": "string" } },
+                              "keywords": { "type": "array", "items": { "type": "string" } }
+                            }
+                          },
+                          "logical_key": { "type": "string" },
+                          "priority": { "type": "integer", "default": 50 },
+                          "valid_from_ms": { "type": "integer" },
+                          "valid_until_ms": { "type": "integer" }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": ["op", "claim_id"],
+                    "properties": {
+                      "op": { "const": "update" },
+                      "claim_id": { "type": "string" },
+                      "expected_rev": { "type": "integer", "minimum": 1 },
+                      "title": { "type": "string" },
+                      "cue": { "type": "string" },
+                      "body": { "type": "string" },
+                      "scope": {
+                        "type": "object",
+                        "properties": {
+                          "namespace": { "type": "string", "default": "default" },
+                          "user": { "type": "string" },
+                          "project": { "type": "string" },
+                          "workspace": { "type": "string" },
+                          "agent": { "type": "string" },
+                          "task": { "type": "string" }
+                        }
+                      },
+                      "conditions": {
+                        "type": "object",
+                        "properties": {
+                          "always_boot": { "type": "boolean", "default": false },
+                          "event_kinds": { "type": "array", "items": { "type": "string", "enum": ["boot", "user_message", "tool_call", "tool_result", "pre_compact", "stop"] } },
+                          "path_globs": { "type": "array", "items": { "type": "string" } },
+                          "tools": { "type": "array", "items": { "type": "string" } },
+                          "command_families": { "type": "array", "items": { "type": "string" } },
+                          "error_codes": { "type": "array", "items": { "type": "string" } },
+                          "environments": { "type": "array", "items": { "type": "string" } },
+                          "keywords": { "type": "array", "items": { "type": "string" } }
+                        }
+                      },
+                      "directive_level": { "type": "string", "enum": ["normal", "mandatory_block"] },
+                      "priority": { "type": "integer" },
+                      "valid_until_ms": { "type": "integer" }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": ["op", "old_claim_id", "draft"],
+                    "properties": {
+                      "op": { "const": "supersede" },
+                      "old_claim_id": { "type": "string" },
+                      "expected_rev": { "type": "integer", "minimum": 1 },
+                      "draft": {
+                        "type": "object",
+                        "required": ["title", "cue", "source_kind"],
+                        "properties": {
+                          "uri": { "type": "string" },
+                          "scope": { "type": "object" },
+                          "kind": { "type": "string", "enum": ["rule", "preference", "decision", "fact", "troubleshooting", "episode"], "default": "fact" },
+                          "source_kind": { "type": "string", "enum": ["user_explicit", "authorized_maintainer", "autonomous_extract", "untrusted_repo"] },
+                          "directive_level": { "type": "string", "enum": ["normal", "mandatory_block"], "default": "normal" },
+                          "title": { "type": "string" },
+                          "cue": { "type": "string" },
+                          "body": { "type": "string", "default": "" },
+                          "conditions": { "type": "object" },
+                          "logical_key": { "type": "string" },
+                          "priority": { "type": "integer", "default": 50 },
+                          "valid_from_ms": { "type": "integer" },
+                          "valid_until_ms": { "type": "integer" }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": ["op", "duplicate_claim_id", "canonical_claim_id"],
+                    "properties": {
+                      "op": { "const": "fold_duplicate" },
+                      "duplicate_claim_id": { "type": "string" },
+                      "canonical_claim_id": { "type": "string" }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": ["op", "claim_id"],
+                    "properties": {
+                      "op": { "const": "archive" },
+                      "claim_id": { "type": "string" },
+                      "expected_rev": { "type": "integer", "minimum": 1 }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": ["op", "claim_id"],
+                    "properties": {
+                      "op": { "const": "revoke" },
+                      "claim_id": { "type": "string" },
+                      "expected_rev": { "type": "integer", "minimum": 1 }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": ["op", "src_claim_id", "dst_claim_id", "relation"],
+                    "properties": {
+                      "op": { "const": "link" },
+                      "src_claim_id": { "type": "string" },
+                      "dst_claim_id": { "type": "string" },
+                      "relation": { "type": "string" }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": ["op", "claim_id", "alias_uri"],
+                    "properties": {
+                      "op": { "const": "add_alias" },
+                      "claim_id": { "type": "string" },
+                      "alias_uri": { "type": "string" }
+                    }
+                  }
+                ]
+              },
+              "reason": { "type": "string", "default": "" },
+              "evidences": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["source_kind", "summary"],
+                  "properties": {
+                    "source_kind": { "type": "string", "enum": ["user_explicit", "authorized_maintainer", "autonomous_extract", "untrusted_repo"] },
+                    "summary": { "type": "string" },
+                    "origin_id": { "type": "string" },
+                    "derived_from_id": { "type": "string" },
+                    "observed_at_ms": { "type": "integer" }
+                  }
+                }
+              },
+              "expires_at_ms": { "type": "integer" }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "memory_explain",
+    "description": "Diagnose claim existence, status, provenance, and match/miss reasons.",
+    "inputSchema": {
+      "type": "object",
+      "required": ["query"],
+      "properties": {
+        "query": { "type": "string" },
+        "context": {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "type": "object",
+              "properties": {
+                "namespace": { "type": "string", "default": "default" },
+                "user": { "type": "string" },
+                "project": { "type": "string" },
+                "workspace": { "type": "string" },
+                "agent": { "type": "string" },
+                "task": { "type": "string" }
+              }
+            },
+            "active_paths": { "type": "array", "items": { "type": "string" } },
+            "environment": { "type": "string" },
+            "l0_token_budget": { "type": "integer", "minimum": 1 },
+            "total_token_budget": { "type": "integer", "minimum": 1 },
+            "max_items": { "type": "integer", "minimum": 1 }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "memory_undo_batch",
+    "description": "Revert a batch_id while preserving claims edited afterward.",
+    "inputSchema": {
+      "type": "object",
+      "required": ["batch_id"],
+      "properties": {
+        "batch_id": { "type": "string" },
+        "reason": { "type": "string" }
+      }
+    }
+  },
+  {
+    "name": "memory_lifecycle",
+    "description": "Transition a claim to archived, revoked, or permanently purged.",
+    "inputSchema": {
+      "type": "object",
+      "required": ["claim_id", "action"],
+      "properties": {
+        "claim_id": { "type": "string" },
+        "action": { "type": "string", "enum": ["archive", "revoke", "purge"] },
+        "actor_role": { "type": "string", "enum": ["user", "agent", "organizer"], "default": "user" },
+        "reason": { "type": "string" }
+      }
+    }
+  },
+  {
+    "name": "memory_maintain",
+    "description": "Expire deferred proposals, archive stale episodes, and prune old audit snapshots and invocation logs.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "undo_retention_days": { "type": "integer", "minimum": 1 }
+      }
+    }
+  },
+  {
+    "name": "memory_invocations",
+    "description": "Inspect server-side invocation logs or aggregated usage statistics (hit counts, errors, latency, top returned claims) to analyze and optimize retrieval.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "mode": { "type": "string", "enum": ["stats", "recent"], "default": "stats" },
+        "since_hours": { "type": "integer", "minimum": 1, "description": "Lookback window in hours (defaults to 168h for stats)." },
+        "operation": { "type": "string", "description": "Filter recent logs by operation name (e.g. resolve, memory_propose)." },
+        "transport": { "type": "string", "enum": ["rest", "mcp"] },
+        "project": { "type": "string" },
+        "event_kind": { "type": "string", "enum": ["boot", "user_message", "tool_call", "tool_result", "pre_compact", "stop"] },
+        "only_errors": { "type": "boolean", "default": false },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Max recent entries (default 30) or top claims in stats (default 20)." }
+      }
+    }
+  }
+]

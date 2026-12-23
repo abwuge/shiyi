@@ -1214,6 +1214,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "shiyi-embed"
+version = "0.0.0-dev"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "shiyi-core",
+ "tokio",
+]
+
+[[package]]
 name = "shiyi-hook-gw"
 version = "0.0.0-dev"
 dependencies = [
@@ -1226,19 +1237,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "shiyi-oauth"
+version = "0.0.0-dev"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "url",
+]
+
+[[package]]
+name = "shiyi-telemetry"
+version = "0.0.0-dev"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "shiyi-core",
+]
+
+[[package]]
 name = "shiyid"
 version = "0.0.0-dev"
 dependencies = [
  "axum",
  "base64 0.22.1",
  "clap",
- "getrandom 0.3.4",
  "reqwest",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2",
  "shiyi-core",
+ "shiyi-embed",
+ "shiyi-oauth",
+ "shiyi-telemetry",
  "subtle",
  "tempfile",
  "tokio",

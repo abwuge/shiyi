@@ -22,16 +22,9 @@ pub fn sha256_hex(input: &str) -> String {
 
 /// Estimates prompt tokens for mixed ASCII and CJK text.
 pub fn estimate_tokens(text: &str) -> usize {
-    let mut ascii_chars = 0usize;
-    let mut non_ascii = 0usize;
-    for ch in text.chars() {
-        if ch.is_ascii() {
-            ascii_chars += 1;
-        } else {
-            non_ascii += 1;
-        }
-    }
-    ascii_chars.div_ceil(4) + non_ascii.div_ceil(2)
+    let ascii = text.chars().filter(char::is_ascii).count();
+    let non_ascii = text.chars().count() - ascii;
+    ascii.div_ceil(4) + non_ascii.div_ceil(2)
 }
 
 fn is_cjk(ch: char) -> bool {
@@ -87,25 +80,11 @@ pub fn extract_search_tokens(text: &str) -> Vec<String> {
 
 /// Builds indexed FTS5 text combining raw text and CJK bigrams.
 pub fn build_fts_text(title: &str, cue: &str, body: &str, keywords: &[String]) -> String {
-    let mut combined = String::with_capacity(title.len() + cue.len() + body.len() + 64);
-    combined.push_str(title);
-    combined.push(' ');
-    combined.push_str(title);
-    combined.push(' ');
-    combined.push_str(cue);
-    combined.push(' ');
-    for kw in keywords {
-        combined.push_str(kw);
-        combined.push(' ');
-    }
-    combined.push_str(body);
-
-    let mut bigrams = BTreeSet::new();
-    for tok in extract_search_tokens(&combined) {
-        if tok.chars().any(is_cjk) {
-            bigrams.insert(tok);
-        }
-    }
+    let mut combined = format!("{title} {title} {cue} {} {body}", keywords.join(" "));
+    let bigrams: BTreeSet<String> = extract_search_tokens(&combined)
+        .into_iter()
+        .filter(|t| t.chars().any(is_cjk))
+        .collect();
     for bg in bigrams {
         combined.push(' ');
         combined.push_str(&bg);
@@ -116,20 +95,13 @@ pub fn build_fts_text(title: &str, cue: &str, body: &str, keywords: &[String]) -
 /// Builds a safe FTS5 MATCH expression using deduplicated ASCII terms and CJK bigrams.
 pub fn build_fts_query(raw: &str, max_terms: usize) -> Option<String> {
     let mut seen = BTreeSet::new();
-    let mut terms = Vec::new();
-    for tok in extract_search_tokens(raw) {
-        if seen.insert(tok.clone()) {
-            terms.push(format!("\"{}\"", tok.replace('"', "")));
-            if terms.len() >= max_terms {
-                break;
-            }
-        }
-    }
-    if terms.is_empty() {
-        None
-    } else {
-        Some(terms.join(" OR "))
-    }
+    let terms: Vec<String> = extract_search_tokens(raw)
+        .into_iter()
+        .filter(|t| seen.insert(t.clone()))
+        .take(max_terms)
+        .map(|t| format!("\"{}\"", t.replace('"', "")))
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" OR "))
 }
 
 /// Zero-dependency glob matcher supporting `*`, `?`, and `**`.
@@ -223,22 +195,22 @@ pub fn cosine_i8(query: &[f32], scale: f32, stored: &[u8]) -> f32 {
 /// Scrubs common credentials and PEM private keys before crossing any trust boundary.
 pub fn redact_secrets(input: &str) -> String {
     let mut text = redact_pem_blocks(input);
-    for (prefix, label, min_len) in [
-        ("sk-proj-", "OPENAI_KEY", 16),
-        ("sk-ant-", "API_KEY", 16),
-        ("sk-", "API_KEY", 16),
-        ("ghp_", "GITHUB_TOKEN", 16),
-        ("gho_", "GITHUB_TOKEN", 16),
-        ("github_pat_", "GITHUB_TOKEN", 16),
-        ("AKIA", "AWS_KEY", 16),
-        ("cfat_", "CLOUDFLARE_TOKEN", 16),
-        ("shiyi_", "SHIYI_TOKEN", 16),
-        ("AIza", "GOOGLE_API_KEY", 24),
-        ("AQ.", "GOOGLE_API_KEY", 24),
+    for (prefix, label, min_len, keep_prefix) in [
+        ("sk-proj-", "OPENAI_KEY", 16, false),
+        ("sk-ant-", "API_KEY", 16, false),
+        ("sk-", "API_KEY", 16, false),
+        ("ghp_", "GITHUB_TOKEN", 16, false),
+        ("gho_", "GITHUB_TOKEN", 16, false),
+        ("github_pat_", "GITHUB_TOKEN", 16, false),
+        ("AKIA", "AWS_KEY", 16, false),
+        ("cfat_", "CLOUDFLARE_TOKEN", 16, false),
+        ("shiyi_", "SHIYI_TOKEN", 16, false),
+        ("AIza", "GOOGLE_API_KEY", 24, false),
+        ("AQ.", "GOOGLE_API_KEY", 24, false),
+        ("Bearer ", "BEARER", 16, true),
     ] {
-        text = redact_prefixed_token(&text, prefix, label, min_len);
+        text = redact_prefixed_token(&text, prefix, label, min_len, keep_prefix);
     }
-    text = redact_bearer_tokens(&text);
     text
 }
 
@@ -268,40 +240,31 @@ fn is_token_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
 }
 
-fn redact_prefixed_token(input: &str, prefix: &str, label: &str, min_len: usize) -> String {
+fn redact_prefixed_token(
+    input: &str,
+    prefix: &str,
+    label: &str,
+    min_len: usize,
+    keep_prefix: bool,
+) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(idx) = rest.find(prefix) {
-        out.push_str(&rest[..idx]);
-        let cand = &rest[idx..];
-        let len = cand.bytes().take_while(|&b| is_token_byte(b)).count();
+        let scan_start = if keep_prefix { idx + prefix.len() } else { idx };
+        out.push_str(&rest[..scan_start]);
+        let cand = &rest[scan_start..];
+        let len = cand
+            .bytes()
+            .take_while(|&b| is_token_byte(b) || (keep_prefix && matches!(b, b'=' | b'+' | b'/')))
+            .count();
         if len >= min_len {
             out.push_str(&format!("[REDACTED:{label}]"));
             rest = &cand[len..];
+        } else if keep_prefix {
+            rest = cand;
         } else {
             out.push_str(prefix);
             rest = &cand[prefix.len()..];
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-fn redact_bearer_tokens(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(idx) = rest.find("Bearer ") {
-        out.push_str(&rest[..idx + 7]);
-        let cand = &rest[idx + 7..];
-        let len = cand
-            .bytes()
-            .take_while(|&b| is_token_byte(b) || b == b'=' || b == b'+' || b == b'/')
-            .count();
-        if len >= 16 {
-            out.push_str("[REDACTED:BEARER]");
-            rest = &cand[len..];
-        } else {
-            rest = cand;
         }
     }
     out.push_str(rest);

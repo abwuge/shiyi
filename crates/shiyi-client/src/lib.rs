@@ -6,7 +6,7 @@ pub mod outbox;
 use std::{
     net::IpAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -110,15 +110,18 @@ pub struct ShiyiClient {
     ledger: Mutex<ClientLedgerState>,
 }
 
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl ShiyiClient {
     fn init(backend: Backend, state_dir: &Path) -> Self {
         let ledger_path = state_dir.join("ledger.json");
-        let outbox_path = state_dir.join("outbox.json");
         let ledger = Mutex::new(ClientLedgerState::load(&ledger_path));
         Self {
             backend,
             ledger_path,
-            outbox_path,
+            outbox_path: state_dir.join("outbox.json"),
             ledger,
         }
     }
@@ -153,7 +156,7 @@ impl ShiyiClient {
         let Backend::Remote { http, cfg, breaker } = &self.backend else {
             unreachable!()
         };
-        if gated && breaker.lock().unwrap_or_else(|e| e.into_inner()).is_open() {
+        if gated && lock(breaker).is_open() {
             return Err(ClientError::OfflineRequired);
         }
         let mut req = http
@@ -165,7 +168,7 @@ impl ShiyiClient {
         }
         match req.send().await {
             Ok(resp) if resp.status().is_success() => {
-                breaker.lock().unwrap_or_else(|e| e.into_inner()).ok();
+                lock(breaker).ok();
                 Ok(resp.json().await?)
             }
             Ok(resp) => Err(ClientError::Server {
@@ -173,7 +176,7 @@ impl ShiyiClient {
                 body: resp.text().await.unwrap_or_default(),
             }),
             Err(e) => {
-                breaker.lock().unwrap_or_else(|e| e.into_inner()).fail();
+                lock(breaker).fail();
                 Err(ClientError::Http(e))
             }
         }
@@ -183,6 +186,18 @@ impl ShiyiClient {
         self.post(path, body, Duration::from_secs(10), false).await
     }
 
+    async fn dispatch<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: Value,
+        local: impl FnOnce(&MemoryEngine) -> shiyi_core::Result<T>,
+    ) -> ClientResult<T> {
+        match &self.backend {
+            Backend::Local(e) => Ok(local(e)?),
+            Backend::Remote { .. } => self.rpc(path, &body).await,
+        }
+    }
+
     pub async fn resolve_and_pack(
         &self,
         session_id: &str,
@@ -190,44 +205,32 @@ impl ShiyiClient {
         ctx: &ResolveContext,
         mut event: ResolveEvent,
     ) -> PackedDelivery {
-        let last_seq = self
-            .ledger
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .last_change_seq;
-        event.last_change_seq.get_or_insert(last_seq);
+        event
+            .last_change_seq
+            .get_or_insert(lock(&self.ledger).last_change_seq);
         event.text = event.text.take().map(|t| redact_secrets(&t));
         let budget = ctx.total_token_budget.unwrap_or(DEFAULT_TOTAL_TOKEN_BUDGET);
-
         let res = self.resolve_raw(ctx, &event).await;
-        let mut ledger = self.ledger.lock().unwrap_or_else(|e| e.into_inner());
-        let packed = match res {
-            Ok(plan) => ledger.pack_plan(
-                session_id,
-                compaction_epoch,
-                event.kind,
-                &plan,
-                budget,
-                false,
-            ),
+        let mut ledger = lock(&self.ledger);
+        let (plan, stale) = match res {
+            Ok(plan) => (plan, false),
             Err(_) => {
                 let eid = event
                     .event_id
                     .clone()
                     .unwrap_or_else(|| Uuid::now_v7().to_string());
-                let cached = ledger.cached_boot_plan(eid);
-                let mut p = ledger.pack_plan(
-                    session_id,
-                    compaction_epoch,
-                    event.kind,
-                    &cached,
-                    budget,
-                    true,
-                );
-                p.timed_out = true;
-                p
+                (ledger.cached_boot_plan(eid), true)
             }
         };
+        let mut packed = ledger.pack_plan(
+            session_id,
+            compaction_epoch,
+            event.kind,
+            &plan,
+            budget,
+            stale,
+        );
+        packed.timed_out = stale;
         ledger.save(&self.ledger_path);
         packed
     }
@@ -240,10 +243,11 @@ impl ShiyiClient {
         match &self.backend {
             Backend::Local(e) => Ok(e.resolve(ctx, event)?),
             Backend::Remote { cfg, .. } => {
+                let timeout = Duration::from_millis(cfg.resolve_timeout_ms);
                 self.post(
                     "/v1/resolve",
                     &json!({ "context": ctx, "event": event }),
-                    Duration::from_millis(cfg.resolve_timeout_ms),
+                    timeout,
                     true,
                 )
                 .await
@@ -261,18 +265,16 @@ impl ShiyiClient {
         match &self.backend {
             Backend::Local(e) => Ok(e.submit_batch(&req)?),
             Backend::Remote { .. } => {
-                let body = serde_json::to_value(&req).unwrap();
-                match self.rpc("/v1/propose-batch", &body).await {
-                    Ok(res) => Ok(res),
-                    Err(ClientError::Http(err)) => {
-                        let mut outbox = OfflineOutbox::load(&self.outbox_path);
-                        if outbox.enqueue(req) {
-                            outbox.save(&self.outbox_path);
-                        }
-                        Err(ClientError::Http(err))
+                let res = self
+                    .rpc("/v1/propose-batch", &serde_json::to_value(&req).unwrap())
+                    .await;
+                if matches!(res, Err(ClientError::Http(_))) {
+                    let mut outbox = OfflineOutbox::load(&self.outbox_path);
+                    if outbox.enqueue(req) {
+                        outbox.save(&self.outbox_path);
                     }
-                    Err(e) => Err(e),
                 }
+                res
             }
         }
     }
@@ -284,19 +286,18 @@ impl ShiyiClient {
         event_id: Option<&str>,
     ) -> ClientResult<UnifiedExplainReport> {
         let clean = redact_secrets(query);
-        let core_report: CoreExplainReport = match &self.backend {
-            Backend::Local(e) => e.explain(&clean, ctx, None)?,
-            Backend::Remote { .. } => {
-                self.rpc("/v1/explain", &json!({ "query": clean, "context": ctx }))
-                    .await?
-            }
-        };
-        let ledger = self.ledger.lock().unwrap_or_else(|e| e.into_inner());
+        let core_report: CoreExplainReport = self
+            .dispatch(
+                "/v1/explain",
+                json!({ "query": clean, "context": ctx }),
+                |e| e.explain(&clean, ctx, None),
+            )
+            .await?;
         let entries = core_report
             .entries
             .into_iter()
             .map(|core| UnifiedExplainEntry {
-                client_deliveries: ledger.recent_deliveries(&core.claim.id, event_id),
+                client_deliveries: lock(&self.ledger).recent_deliveries(&core.claim.id, event_id),
                 core,
             })
             .collect();
@@ -313,16 +314,11 @@ impl ShiyiClient {
         actor_id: &str,
         reason: &str,
     ) -> ClientResult<UndoBatchResult> {
-        match &self.backend {
-            Backend::Local(e) => Ok(e.undo_batch(batch_id, actor_id, reason)?),
-            Backend::Remote { .. } => {
-                self.rpc(
-                    "/v1/undo-batch",
-                    &json!({ "batch_id": batch_id, "actor_id": actor_id, "reason": reason }),
-                )
-                .await
-            }
-        }
+        let body = json!({ "batch_id": batch_id, "actor_id": actor_id, "reason": reason });
+        self.dispatch("/v1/undo-batch", body, |e| {
+            e.undo_batch(batch_id, actor_id, reason)
+        })
+        .await
     }
 
     pub async fn search(
@@ -333,23 +329,19 @@ impl ShiyiClient {
         query: &str,
         limit: usize,
     ) -> ClientResult<Vec<Claim>> {
-        match &self.backend {
-            Backend::Local(e) => Ok(e.search(namespace, project, uri_prefix, query, limit)?),
-            Backend::Remote { .. } => self.rpc("/v1/search", &json!({ "namespace": namespace, "project": project, "uri_prefix": uri_prefix, "query": redact_secrets(query), "limit": limit })).await,
-        }
+        let body = json!({ "namespace": namespace, "project": project, "uri_prefix": uri_prefix, "query": redact_secrets(query), "limit": limit });
+        self.dispatch("/v1/search", body, |e| {
+            e.search(namespace, project, uri_prefix, query, limit)
+        })
+        .await
     }
 
     pub async fn get_claim(&self, id_or_uri: &str, namespace: &str) -> ClientResult<ClaimDetail> {
-        match &self.backend {
-            Backend::Local(e) => Ok(e.get_claim(id_or_uri, namespace)?),
-            Backend::Remote { .. } => {
-                self.rpc(
-                    "/v1/claims/lookup",
-                    &json!({ "id_or_uri": id_or_uri, "namespace": namespace }),
-                )
-                .await
-            }
-        }
+        let body = json!({ "id_or_uri": id_or_uri, "namespace": namespace });
+        self.dispatch("/v1/claims/lookup", body, |e| {
+            e.get_claim(id_or_uri, namespace)
+        })
+        .await
     }
 
     pub async fn transition_status(
@@ -360,37 +352,26 @@ impl ShiyiClient {
         actor_id: &str,
         reason: &str,
     ) -> ClientResult<Claim> {
-        match &self.backend {
-            Backend::Local(e) => Ok(e
-                .transition_status(claim_id, status, actor_role, actor_id, reason)?
-                .0),
-            Backend::Remote { .. } => {
-                let action = match status {
-                    ClaimStatus::Archived => "archive",
-                    ClaimStatus::Revoked => "revoke",
-                    ClaimStatus::Purged => "purge",
-                    _ => return Err(ClientError::OfflineRequired),
-                };
-                self.rpc(
-                    &format!("/v1/claims/{claim_id}/{action}"),
-                    &json!({ "actor_role": actor_role, "actor_id": actor_id, "reason": reason }),
-                )
-                .await
-            }
-        }
+        let action = match status {
+            ClaimStatus::Archived => "archive",
+            ClaimStatus::Revoked => "revoke",
+            ClaimStatus::Purged => "purge",
+            _ => return Err(ClientError::OfflineRequired),
+        };
+        let body = json!({ "actor_role": actor_role, "actor_id": actor_id, "reason": reason });
+        self.dispatch(&format!("/v1/claims/{claim_id}/{action}"), body, |e| {
+            Ok(
+                e.transition_status(claim_id, status, actor_role, actor_id, reason)?
+                    .0,
+            )
+        })
+        .await
     }
 
     pub async fn maintain(&self, undo_retention_days: Option<u64>) -> ClientResult<MaintainReport> {
-        match &self.backend {
-            Backend::Local(e) => Ok(e.maintain(undo_retention_days)?),
-            Backend::Remote { .. } => {
-                self.rpc(
-                    "/v1/maintain",
-                    &json!({ "undo_retention_days": undo_retention_days }),
-                )
-                .await
-            }
-        }
+        let body = json!({ "undo_retention_days": undo_retention_days });
+        self.dispatch("/v1/maintain", body, |e| e.maintain(undo_retention_days))
+            .await
     }
 
     pub async fn flush_outbox(&self) -> usize {
@@ -409,10 +390,10 @@ impl ShiyiClient {
     }
 
     pub fn queue_diagnostic(&self, session_id: &str, hint: String) {
-        let mut ledger = self.ledger.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ledger = lock(&self.ledger);
         let list = ledger
             .pending_diagnostics
-            .entry(session_id.to_string())
+            .entry(session_id.into())
             .or_default();
         if list.len() < 4 && !list.contains(&hint) {
             list.push(hint);
@@ -421,7 +402,7 @@ impl ShiyiClient {
     }
 
     pub fn take_diagnostics(&self, session_id: &str) -> Vec<String> {
-        let mut ledger = self.ledger.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ledger = lock(&self.ledger);
         let hints = ledger
             .pending_diagnostics
             .remove(session_id)
@@ -434,42 +415,46 @@ impl ShiyiClient {
 }
 
 fn should_bypass_proxy(base_url: &str) -> bool {
-    let Ok(url) = Url::parse(base_url) else {
+    let Some(h) = Url::parse(base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+    else {
         return false;
     };
-    match url.host_str() {
-        Some("localhost") => true,
-        Some(h) => match h.parse::<IpAddr>() {
-            Ok(IpAddr::V4(v4)) => {
-                v4.is_loopback()
-                    || v4.is_private()
-                    || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1]))
-            }
-            Ok(IpAddr::V6(v6)) => v6.is_loopback(),
-            Err(_) => false,
-        },
-        None => false,
+    if h == "localhost" {
+        return true;
+    }
+    match h.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1]))
+        }
+        Ok(IpAddr::V6(v6)) => v6.is_loopback(),
+        Err(_) => false,
     }
 }
 
 fn redact_batch_request(req: &mut BatchProposalRequest) {
     for prop in &mut req.proposals {
         prop.reason = redact_secrets(&prop.reason);
-        for ev in &mut prop.evidences {
-            ev.summary = redact_secrets(&ev.summary);
-        }
+        prop.evidences
+            .iter_mut()
+            .for_each(|ev| ev.summary = redact_secrets(&ev.summary));
         match &mut prop.op {
             ProposalOp::Create { draft } | ProposalOp::Supersede { draft, .. } => {
-                draft.title = redact_secrets(&draft.title);
-                draft.cue = redact_secrets(&draft.cue);
-                draft.body = redact_secrets(&draft.body);
+                (draft.title, draft.cue, draft.body) = (
+                    redact_secrets(&draft.title),
+                    redact_secrets(&draft.cue),
+                    redact_secrets(&draft.body),
+                );
             }
             ProposalOp::Update {
                 title, cue, body, ..
             } => {
-                *title = title.as_deref().map(redact_secrets);
-                *cue = cue.as_deref().map(redact_secrets);
-                *body = body.as_deref().map(redact_secrets);
+                for field in [title, cue, body] {
+                    *field = field.as_deref().map(redact_secrets);
+                }
             }
             _ => {}
         }

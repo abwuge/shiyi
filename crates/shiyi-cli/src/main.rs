@@ -202,27 +202,15 @@ async fn main() {
             tool,
             session,
         } => {
-            let kind = match event.as_str() {
-                "boot" => EventKind::Boot,
-                "tool_call" => EventKind::ToolCall,
-                "tool_result" => EventKind::ToolResult,
-                "pre_compact" => EventKind::PreCompact,
-                _ => EventKind::UserMessage,
-            };
             let ctx = ResolveContext {
                 scope,
                 ..ResolveContext::default()
             };
             let ev = ResolveEvent {
-                event_id: None,
-                kind,
+                kind: EventKind::parse(event),
                 text: text.clone(),
                 tool_name: tool.clone(),
-                command_family: None,
-                error_code: None,
-                last_change_seq: None,
-                query_embedding: None,
-                embedding_model: None,
+                ..ResolveEvent::default()
             };
             print_json(client.resolve_and_pack(session, 0, &ctx, ev).await);
         }
