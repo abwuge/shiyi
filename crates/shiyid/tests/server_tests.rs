@@ -242,7 +242,21 @@ async fn oauth_chatgpt_flow_and_mcp_and_rest_work_end_to_end() {
         .unwrap();
     assert_eq!(replay.status(), 400);
 
-    // 6. Authenticated MCP tools/list exposes securitySchemes + _meta.securitySchemes.
+    // 6. Authenticated MCP initialize exposes instructions and tools/list exposes detailed schemas + OAuth securitySchemes.
+    let init_resp: Value = http
+        .post(format!("{}/mcp", srv.base_url))
+        .bearer_auth(&access_2)
+        .json(&json!({"jsonrpc":"2.0","id":10,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let instructions = init_resp["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("memory_propose"));
+    assert!(instructions.contains("memory_invocations"));
+
     let tools_resp: Value = http
         .post(format!("{}/mcp", srv.base_url))
         .bearer_auth(&access_2)
@@ -254,11 +268,33 @@ async fn oauth_chatgpt_flow_and_mcp_and_rest_work_end_to_end() {
         .await
         .unwrap();
     let tools = tools_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 9);
     assert_eq!(tools[0]["securitySchemes"][0]["type"], "oauth2");
     assert_eq!(
         tools[0]["_meta"]["securitySchemes"][0]["scopes"][0],
         "mcp:tools"
+    );
+    let propose_tool = tools
+        .iter()
+        .find(|t| t["name"] == "memory_propose")
+        .unwrap();
+    assert_eq!(
+        propose_tool["inputSchema"]["properties"]["proposals"]["items"]["properties"]["op"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .len(),
+        8
+    );
+    let resolve_tool = tools
+        .iter()
+        .find(|t| t["name"] == "memory_resolve")
+        .unwrap();
+    assert!(
+        resolve_tool["inputSchema"]["properties"]["event"]["properties"]["kind"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "user_message")
     );
 
     // 7. MCP tools/call propose + explain + undo_batch works with Bearer API token too.
@@ -327,5 +363,107 @@ async fn oauth_chatgpt_flow_and_mcp_and_rest_work_end_to_end() {
             .unwrap()
             .len(),
         1
+    );
+
+    // 8. Trigger a REST resolve (with secret to verify redaction) and an invalid MCP call,
+    //    then inspect server-side invocation logs via REST and MCP memory_invocations.
+    let res_resp: Value = http
+        .post(format!("{}/v1/resolve", srv.base_url))
+        .bearer_auth(api_token)
+        .json(&json!({
+            "context": { "scope": { "namespace": "default", "project": "shiyi", "agent": "antigravity" } },
+            "event": { "kind": "user_message", "text": "check token sk-proj-abcdefghijklmnopqrstuvwxyz123456" }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(res_resp["event_id"].is_string());
+
+    let bad_mcp: Value = http
+        .post(format!("{}/mcp", srv.base_url))
+        .bearer_auth(api_token)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_propose",
+                "arguments": { "actor_role": "writer", "proposals": [] }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bad_mcp["error"]["code"], -32602);
+
+    let inv_list: Value = http
+        .get(format!("{}/v1/invocations", srv.base_url))
+        .bearer_auth(api_token)
+        .query(&[("limit", "20")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let entries = inv_list["entries"].as_array().unwrap();
+    assert!(entries.len() >= 4);
+    let resolve_entry = entries
+        .iter()
+        .find(|e| e["operation"] == "resolve" && e["transport"] == "rest")
+        .unwrap();
+    let qtext = resolve_entry["query_text"].as_str().unwrap();
+    assert!(!qtext.contains("abcdefghijklmnopqrstuvwxyz"));
+    assert!(qtext.contains("[REDACTED:OPENAI_KEY]"));
+
+    let inv_stats: Value = http
+        .get(format!("{}/v1/invocations/stats", srv.base_url))
+        .bearer_auth(api_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(inv_stats["total_calls"].as_u64().unwrap() >= 4);
+    assert!(inv_stats["error_calls"].as_u64().unwrap() >= 1);
+    assert!(
+        inv_stats["recent_errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["operation"] == "memory_propose")
+    );
+
+    let mcp_stats: Value = http
+        .post(format!("{}/mcp", srv.base_url))
+        .bearer_auth(api_token)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_invocations",
+                "arguments": { "mode": "stats", "since_hours": 1 }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mcp_stats["result"]["isError"], false);
+    assert!(
+        mcp_stats["result"]["structuredContent"]["total_calls"]
+            .as_u64()
+            .unwrap()
+            >= 4
     );
 }

@@ -249,6 +249,35 @@ fn antigravity_hooks_inject_boot_block_tool_and_relay_post_tool_diagnostics() {
         &[],
     );
     assert_eq!(stripped, json!({}));
+
+    // 6. Unrelated PostToolUse error must not queue generic rules for mid-turn PreInvocation.
+    let noisy_post = run_hook(
+        &db,
+        "PostToolUse",
+        &json!({
+            "conversationId": "conv-4",
+            "workspacePaths": ["/tmp/shiyi"],
+            "artifactDirectoryPath": art.to_str().unwrap(),
+            "toolCall": { "name": "read_file", "args": { "Path": "/tmp/shiyi/instructions.md" } },
+            "error": "file does not exist"
+        }),
+        &[],
+    );
+    assert_eq!(noisy_post, json!({}));
+
+    let mid_turn = run_hook(
+        &db,
+        "PreInvocation",
+        &json!({
+            "conversationId": "conv-4",
+            "workspacePaths": ["/tmp/shiyi"],
+            "artifactDirectoryPath": art.to_str().unwrap(),
+            "invocationNum": 1,
+            "lastUserInput": "MITNC license"
+        }),
+        &[],
+    );
+    assert_eq!(mid_turn, json!({}));
 }
 
 fn run_codex_hook(db: &Path, event: &str, payload: &Value) -> Value {

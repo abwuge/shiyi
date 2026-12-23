@@ -131,10 +131,6 @@ impl ClientLedgerState {
             entry.1.clear();
         }
         let delivered_map = &mut entry.1;
-        let allow_re_remind = matches!(
-            event_kind,
-            EventKind::ToolCall | EventKind::ToolResult | EventKind::PreCompact
-        );
         let ts = now_ms();
         let make_rec =
             |item: &PlannedItem, status: DeliveryStatus, reason: String| DeliveryRecord {
@@ -158,6 +154,9 @@ impl ClientLedgerState {
         for item in plan.required.iter().chain(plan.suggestions.iter()) {
             self.cached_items
                 .insert(item.claim_id.clone(), item.clone());
+            let allow_re_remind = matches!(event_kind, EventKind::ToolCall | EventKind::PreCompact)
+                || (event_kind == EventKind::ToolResult && item.is_diagnostic)
+                || item.directive_level == DirectiveLevel::MandatoryBlock;
             if delivered_map.get(&item.claim_id) == Some(&item.rev) && !allow_re_remind {
                 log_batch.push(make_rec(
                     item,

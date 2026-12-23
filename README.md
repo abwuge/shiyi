@@ -79,6 +79,7 @@ Install and configure a hook client (`-Client antigravity` or `-Client codex`) o
 - Reverse proxy: pass `--trust-proxy` (or `SHIYI_TRUST_PROXY=true`) when binding a non-loopback address behind TLS termination.
 - OAuth 2.1 (for ChatGPT and other OAuth MCP clients): set `SHIYI_PUBLIC_BASE_URL` and `SHIYI_OAUTH_PASSWORD`.
 - Optional hybrid semantic recall (OpenAI-compatible `/v1/embeddings` stored as quantized `i8` vectors in SQLite): set `SHIYI_EMBEDDING_URL`, `SHIYI_EMBEDDING_API_KEY`, `SHIYI_EMBEDDING_MODEL`, and optionally `SHIYI_EMBEDDING_DIMENSIONS`. Existing active claims backfill automatically in the background on startup; when unset, `shiyid` runs in lexical + conditional mode.
+- Server-side invocation logging: `shiyid` persists redacted REST and MCP call telemetry in `invocations.db` inside `SHIYI_DATA_DIR` (queryable via `GET /v1/invocations`, `GET /v1/invocations/stats`, and MCP `memory_invocations`). Configure retention with `SHIYI_INVOCATION_LOG_RETENTION_DAYS` (default `30`; set `0` to disable).
 
 </details>
 
@@ -90,7 +91,7 @@ Any client that supports **Streamable HTTP MCP** can connect directly to `/mcp`:
 
 - **Bearer authentication**: Send `Authorization: Bearer <api-token>` in MCP request headers.
 - **OAuth 2.1**: Embedded Dynamic Client Registration, PKCE S256, and persistent rotating refresh tokens for hosted clients such as ChatGPT Apps and Connectors ([clients/chatgpt/README.md](clients/chatgpt/README.md)).
-- Exposes `memory_resolve`, `memory_search`, `memory_get`, `memory_propose`, `memory_explain`, `memory_undo_batch`, `memory_lifecycle`, and `memory_maintain`.
+- Exposes `memory_resolve`, `memory_search`, `memory_get`, `memory_propose`, `memory_explain`, `memory_undo_batch`, `memory_lifecycle`, `memory_maintain`, and `memory_invocations`.
 
 ### 2. Hook-Protocol-Compatible Clients
 

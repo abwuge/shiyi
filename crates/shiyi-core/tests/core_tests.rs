@@ -576,3 +576,130 @@ fn hybrid_semantic_recall_backfill_and_google_key_redaction() {
         calls_before
     );
 }
+
+#[test]
+fn resolve_suppresses_body_only_cjk_noise_and_non_diagnostic_tool_results() {
+    let engine = MemoryEngine::open_in_memory().unwrap();
+    engine
+        .submit_batch(&BatchProposalRequest {
+            namespace: "default".into(),
+            actor_role: ActorRole::User,
+            actor_id: "hxwu".into(),
+            idempotency_key: None,
+            proposals: vec![
+                ProposalInput {
+                    op: ProposalOp::Create {
+                        draft: ClaimDraft {
+                            uri: Some("core://skills/cann/codecheck".into()),
+                            scope: Scope::default(),
+                            kind: ClaimKind::Rule,
+                            source_kind: SourceKind::AuthorizedMaintainer,
+                            directive_level: DirectiveLevel::Normal,
+                            title: "ascend codecheck refactor boundaries".into(),
+                            cue: "Guard divisors locally when splitting CANN functions.".into(),
+                            body: "我读取原始报告和日志，检查调用链保证。".into(),
+                            conditions: Conditions::default(),
+                            logical_key: None,
+                            priority: 20,
+                            valid_from_ms: None,
+                            valid_until_ms: None,
+                        },
+                    },
+                    reason: "migrated note".into(),
+                    evidences: vec![],
+                    expires_at_ms: None,
+                },
+                ProposalInput {
+                    op: ProposalOp::Create {
+                        draft: ClaimDraft {
+                            uri: Some("core://projects/shiyi".into()),
+                            scope: Scope {
+                                namespace: "default".into(),
+                                project: Some("shiyi".into()),
+                                ..Scope::default()
+                            },
+                            kind: ClaimKind::Rule,
+                            source_kind: SourceKind::UserExplicit,
+                            directive_level: DirectiveLevel::Normal,
+                            title: "Shiyi project conventions".into(),
+                            cue: "Use MITNC-1.0 and pure English for Shiyi.".into(),
+                            body: String::new(),
+                            conditions: Conditions {
+                                keywords: vec!["shiyi".into()],
+                                ..Conditions::default()
+                            },
+                            logical_key: None,
+                            priority: 15,
+                            valid_from_ms: None,
+                            valid_until_ms: None,
+                        },
+                    },
+                    reason: "project rule".into(),
+                    evidences: vec![],
+                    expires_at_ms: None,
+                },
+            ],
+        })
+        .unwrap();
+
+    let ctx = ResolveContext {
+        scope: Scope {
+            namespace: "default".into(),
+            project: Some("shiyi".into()),
+            ..Scope::default()
+        },
+        ..ResolveContext::default()
+    };
+
+    // Rare CJK bigrams buried only in the body must not pull an unrelated English-titled rule.
+    let user_plan = engine
+        .resolve(
+            &ctx,
+            &ResolveEvent {
+                event_id: None,
+                kind: EventKind::UserMessage,
+                text: Some("shiyi有调用日志吗？".into()),
+                tool_name: None,
+                command_family: None,
+                error_code: None,
+                last_change_seq: None,
+                query_embedding: None,
+                embedding_model: None,
+            },
+        )
+        .unwrap();
+    assert!(
+        user_plan
+            .required
+            .iter()
+            .chain(user_plan.suggestions.iter())
+            .any(|i| i.uri == "core://projects/shiyi")
+    );
+    assert!(
+        !user_plan
+            .required
+            .iter()
+            .chain(user_plan.suggestions.iter())
+            .any(|i| i.uri == "core://skills/cann/codecheck")
+    );
+
+    // ToolResult errors must not inject generic keyword rules or non-troubleshooting claims.
+    let err_plan = engine
+        .resolve(
+            &ctx,
+            &ResolveEvent {
+                event_id: None,
+                kind: EventKind::ToolResult,
+                text: Some("invalid shiyi proposal batch: unknown variant writer".into()),
+                tool_name: Some("memory_propose".into()),
+                command_family: None,
+                error_code: Some("invalid proposal batch".into()),
+                last_change_seq: None,
+                query_embedding: None,
+                embedding_model: None,
+            },
+        )
+        .unwrap();
+    assert!(err_plan.required.is_empty());
+    assert!(err_plan.suggestions.is_empty());
+}

@@ -482,20 +482,21 @@ async fn dispatch_event(
             let Some(err_text) = err_text else {
                 return json!({});
             };
-            let (tool_name, family, args_text) = match effective_tool_call(input) {
+            let (tool_name, family) = match effective_tool_call(input) {
                 Some((name, args)) => {
-                    let (f, t) = extract_tool_text(args);
-                    (Some(name), f, t)
+                    let (f, _) = extract_tool_text(args);
+                    (Some(name), f)
                 }
-                None => (None, None, String::new()),
+                None => (None, None),
             };
+            let err_snippet: String = err_text.chars().take(400).collect();
             let ev = ResolveEvent {
                 event_id: None,
                 kind: EventKind::ToolResult,
-                text: Some(format!("{err_text} {args_text}")),
+                text: Some(err_snippet.clone()),
                 tool_name,
                 command_family: family,
-                error_code: Some(err_text),
+                error_code: Some(err_snippet),
                 last_change_seq: None,
                 query_embedding: None,
                 embedding_model: None,

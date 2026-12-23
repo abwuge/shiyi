@@ -392,6 +392,17 @@ pub fn resolve_plan(
         {
             continue;
         }
+        if event.kind == EventKind::ToolResult
+            && !claim
+                .conditions
+                .event_kinds
+                .contains(&EventKind::ToolResult)
+            && claim.conditions.error_codes.is_empty()
+            && claim.conditions.tools.is_empty()
+            && claim.conditions.command_families.is_empty()
+        {
+            continue;
+        }
         let (ok, reasons, _) = evaluate_claim_match(&claim, &ctx, event, now);
         if !ok {
             continue;
@@ -451,6 +462,9 @@ pub fn resolve_plan(
             if seen_ids.contains(&claim.id) || candidate_id_set.contains(&claim.id) {
                 continue;
             }
+            if event.kind == EventKind::ToolResult && claim.kind != ClaimKind::Troubleshooting {
+                continue;
+            }
             let (ok, mut reasons, _) = evaluate_claim_match(&claim, &ctx, event, now);
             if !ok {
                 continue;
@@ -458,15 +472,14 @@ pub fn resolve_plan(
             // SQLite FTS5 bm25() returns negative scores where more negative = stronger match.
             let mag = (-bm25_raw).max(0.0);
             let lex_score = mag / (mag + 4.0);
-            if event.kind == EventKind::UserMessage {
+            if matches!(event.kind, EventKind::UserMessage | EventKind::ToolResult) {
                 let hay = format!("{} {}", claim.title, claim.cue).to_ascii_lowercase();
                 let hits = q_tokens
                     .iter()
                     .filter(|t| t.len() >= 2 && hay.contains(t.as_str()))
                     .count();
-                let strong_enough = mag >= 6.0
-                    || (hits >= 2 && mag >= 2.5)
-                    || (hits >= 1 && (mag >= 4.0 || q_tokens.len() <= 2));
+                let strong_enough =
+                    (hits >= 2 && mag >= 2.5) || (hits >= 1 && (mag >= 4.0 || q_tokens.len() <= 2));
                 if !strong_enough {
                     continue;
                 }
@@ -521,6 +534,9 @@ pub fn resolve_plan(
                 continue;
             }
             if let Ok(claim) = get_stmt.query_row(params![&id], row_to_claim) {
+                if event.kind == EventKind::ToolResult && claim.kind != ClaimKind::Troubleshooting {
+                    continue;
+                }
                 let (ok, mut reasons, _) = evaluate_claim_match(&claim, &ctx, event, now);
                 if !ok {
                     continue;
