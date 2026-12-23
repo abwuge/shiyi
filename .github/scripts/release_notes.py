@@ -138,7 +138,7 @@ def generate_notes(current_name: str) -> str:
             )
             sections.append(f"{heading}\n\n" + "\n".join(tag_bullets(shames)))
         else:
-            prev_ref = prev_default.name if prev_default else None
+            prev_ref = prev_default.name if prev_default else (prior[-1].name if prior else None)
             commits = commit_bullets(prev_ref, current.name)
             if commits:
                 heading = f"### Commits since {prev_ref}" if prev_ref else "### Commits"

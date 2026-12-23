@@ -113,7 +113,7 @@ jobs:
           cat release-notes.md
 
           flags=(--title "${TAG}" --notes-file release-notes.md)
-          if [[ "${TAG}" == *-* ]]; then
+          if [[ "${TAG}" == v0.* || "${TAG}" == *-* ]]; then
             flags+=(--prerelease)
           fi
 
