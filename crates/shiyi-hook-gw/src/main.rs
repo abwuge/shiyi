@@ -108,21 +108,20 @@ fn default_state_dir(input: &HookInput) -> PathBuf {
 }
 
 fn load_config_file() -> HookConfigFile {
-    let candidates = [
-        env::var("SHIYI_CONFIG").ok().map(PathBuf::from),
-        env::var("HOME").ok().map(|h| {
+    let path = match env::var("SHIYI_CONFIG") {
+        Ok(p) => Some(PathBuf::from(p)),
+        Err(_) => env::var("HOME").ok().map(|h| {
             PathBuf::from(h)
                 .join(".config")
                 .join("shiyi")
                 .join("client.json")
         }),
-    ];
-    for path in candidates.into_iter().flatten() {
-        if let Ok(bytes) = std::fs::read(&path)
-            && let Ok(cfg) = serde_json::from_slice::<HookConfigFile>(&bytes)
-        {
-            return cfg;
-        }
+    };
+    if let Some(p) = path
+        && let Ok(bytes) = std::fs::read(&p)
+        && let Ok(cfg) = serde_json::from_slice::<HookConfigFile>(&bytes)
+    {
+        return cfg;
     }
     HookConfigFile::default()
 }
@@ -135,8 +134,16 @@ fn build_client(input: &HookInput) -> Option<(ShiyiClient, String)> {
         .unwrap_or_else(|| DEFAULT_NAMESPACE.to_string());
     let state_dir = default_state_dir(input);
 
-    let url = env::var("SHIYI_URL").ok().or(file_cfg.url);
-    if let Some(base_url) = url.filter(|u| !u.trim().is_empty()) {
+    let env_url = env::var("SHIYI_URL").ok().filter(|u| !u.trim().is_empty());
+    let env_db = env::var("SHIYI_DB").ok().filter(|p| !p.trim().is_empty());
+    let url = if env_url.is_some() {
+        env_url
+    } else if env_db.is_some() {
+        None
+    } else {
+        file_cfg.url.filter(|u| !u.trim().is_empty())
+    };
+    if let Some(base_url) = url {
         let token = env::var("SHIYI_TOKEN").ok().or(file_cfg.token);
         let mut cfg = RemoteConfig::new(base_url, token, state_dir);
         if let Some(ms) = env::var("SHIYI_TIMEOUT_MS")
@@ -149,18 +156,14 @@ fn build_client(input: &HookInput) -> Option<(ShiyiClient, String)> {
         return ShiyiClient::remote(cfg).ok().map(|c| (c, namespace));
     }
 
-    let db_path = env::var("SHIYI_DB")
-        .ok()
-        .or(file_cfg.db_path)
-        .map(PathBuf::from)
-        .or_else(|| {
-            env::var("HOME").ok().map(|h| {
-                PathBuf::from(h)
-                    .join(".config")
-                    .join("shiyi")
-                    .join("shiyi.db")
-            })
-        })?;
+    let db_path = env_db.or(file_cfg.db_path).map(PathBuf::from).or_else(|| {
+        env::var("HOME").ok().map(|h| {
+            PathBuf::from(h)
+                .join(".config")
+                .join("shiyi")
+                .join("shiyi.db")
+        })
+    })?;
     let engine = Arc::new(MemoryEngine::open(db_path).ok()?);
     Some((ShiyiClient::local(engine, state_dir), namespace))
 }
