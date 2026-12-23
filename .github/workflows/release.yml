@@ -107,6 +107,8 @@ jobs:
           cat dist/*.sha256 | sort -k2 > dist/SHA256SUMS.txt
           rm -f dist/*.sha256
 
+          # actions/checkout overwrites refs/tags/${TAG} with GITHUB_SHA; restore the annotated tag object.
+          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
           python3 .github/scripts/release_notes.py "${TAG}" > release-notes.md
           cat release-notes.md
 
@@ -116,7 +118,7 @@ jobs:
           fi
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release edit "${TAG}" "${flags[@]}"
+            gh release edit "${TAG}" --draft=false --tag "${TAG}" "${flags[@]}"
             gh release upload "${TAG}" dist/* --clobber
           else
             gh release create "${TAG}" dist/* "${flags[@]}"
