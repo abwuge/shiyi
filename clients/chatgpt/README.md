@@ -8,7 +8,7 @@ Configure `shiyid` with:
 
 - `SHIYI_PUBLIC_BASE_URL=https://shiyi.hxwu.top`
 - `SHIYI_OAUTH_PASSWORD=<deployment-access-key>`
-- `SHIYI_TRUST_PROXY=1` (behind Caddy/TLS termination)
+- `SHIYI_TRUST_PROXY=true` (behind Caddy/TLS termination)
 
 ## Connect in ChatGPT
 

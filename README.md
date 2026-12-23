@@ -27,7 +27,7 @@ SHIYI_OAUTH_PASSWORD="<oauth-key>" \
 shiyid serve --listen 127.0.0.1:7420 --data-dir ./data
 ```
 
-When binding a non-loopback interface behind a TLS reverse proxy (such as Caddy), pass `--trust-proxy` (or `SHIYI_TRUST_PROXY=1`).
+When binding a non-loopback interface behind a TLS reverse proxy (such as Caddy), pass `--trust-proxy` (or `SHIYI_TRUST_PROXY=true`).
 
 ### 2. Connect Antigravity
 

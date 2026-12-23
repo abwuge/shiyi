@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && mkdir -p /var/lib/shiyi && chown 10001:10001 /var/lib/shiyi
 ENV SHIYI_LISTEN=0.0.0.0:7420
 ENV SHIYI_DATA_DIR=/var/lib/shiyi
-ENV SHIYI_TRUST_PROXY=1
+ENV SHIYI_TRUST_PROXY=true
 COPY --from=build /src/target/release/shiyid /usr/local/bin/shiyid
 USER 10001:10001
 EXPOSE 7420
