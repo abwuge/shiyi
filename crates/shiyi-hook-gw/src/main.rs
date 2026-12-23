@@ -129,17 +129,22 @@ async fn main() {
     println!("{output}");
 }
 
+fn home_dir() -> Option<PathBuf> {
+    env::var("HOME")
+        .or_else(|_| env::var("USERPROFILE"))
+        .ok()
+        .filter(|h| !h.trim().is_empty())
+        .map(PathBuf::from)
+}
+
 fn default_state_dir(input: &HookInput) -> PathBuf {
     if !input.artifact_directory_path.is_empty() {
         return PathBuf::from(&input.artifact_directory_path)
             .join("scratch")
             .join("shiyi");
     }
-    if let Ok(home) = env::var("HOME") {
-        return PathBuf::from(home)
-            .join(".config")
-            .join("shiyi")
-            .join("state");
+    if let Some(home) = home_dir() {
+        return home.join(".config").join("shiyi").join("state");
     }
     env::temp_dir().join("shiyi-state")
 }
@@ -147,12 +152,7 @@ fn default_state_dir(input: &HookInput) -> PathBuf {
 fn load_config_file() -> HookConfigFile {
     let path = match env::var("SHIYI_CONFIG") {
         Ok(p) => Some(PathBuf::from(p)),
-        Err(_) => env::var("HOME").ok().map(|h| {
-            PathBuf::from(h)
-                .join(".config")
-                .join("shiyi")
-                .join("client.json")
-        }),
+        Err(_) => home_dir().map(|h| h.join(".config").join("shiyi").join("client.json")),
     };
     if let Some(p) = path
         && let Ok(bytes) = std::fs::read(&p)
@@ -193,14 +193,10 @@ fn build_client(input: &HookInput) -> Option<(ShiyiClient, String)> {
         return ShiyiClient::remote(cfg).ok().map(|c| (c, namespace));
     }
 
-    let db_path = env_db.or(file_cfg.db_path).map(PathBuf::from).or_else(|| {
-        env::var("HOME").ok().map(|h| {
-            PathBuf::from(h)
-                .join(".config")
-                .join("shiyi")
-                .join("shiyi.db")
-        })
-    })?;
+    let db_path = env_db
+        .or(file_cfg.db_path)
+        .map(PathBuf::from)
+        .or_else(|| home_dir().map(|h| h.join(".config").join("shiyi").join("shiyi.db")))?;
     let engine = Arc::new(MemoryEngine::open(db_path).ok()?);
     Some((ShiyiClient::local(engine, state_dir), namespace))
 }

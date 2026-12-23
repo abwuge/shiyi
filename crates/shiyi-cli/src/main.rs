@@ -100,6 +100,7 @@ enum Cmd {
 
 fn home_shiyi(sub: &str) -> PathBuf {
     env::var("HOME")
+        .or_else(|_| env::var("USERPROFILE"))
         .map(|h| PathBuf::from(h).join(".config").join("shiyi").join(sub))
         .unwrap_or_else(|_| env::temp_dir().join("shiyi").join(sub))
 }
