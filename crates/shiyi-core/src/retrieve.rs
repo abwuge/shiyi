@@ -369,6 +369,13 @@ pub fn resolve_plan(
         if seen_ids.contains(&claim.id) || !has_specific_conditions(&claim.conditions) {
             continue;
         }
+        if event.kind == EventKind::ToolCall
+            && !claim.conditions.event_kinds.contains(&EventKind::ToolCall)
+            && claim.conditions.tools.is_empty()
+            && claim.conditions.command_families.is_empty()
+        {
+            continue;
+        }
         let (ok, reasons, _) = evaluate_claim_match(&claim, &ctx, event, now);
         if !ok {
             continue;
