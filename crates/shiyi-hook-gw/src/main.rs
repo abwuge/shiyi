@@ -230,6 +230,22 @@ fn extract_tool_text(tc: &ToolCallPayload) -> (Option<String>, String) {
     (family, text)
 }
 
+fn clean_hook_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find("@[") {
+        out.push_str(&rest[..start]);
+        if let Some(end) = rest[start + 2..].find(']') {
+            rest = &rest[start + 2 + end + 1..];
+        } else {
+            out.push_str("@[");
+            rest = &rest[start + 2..];
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
 fn system_inject_json(text: String) -> Value {
     json!({
         "injectSteps": [
@@ -272,11 +288,12 @@ async fn dispatch_event(
         }
         "PreInvocation" => {
             let mut blocks = client.take_diagnostics(session_id);
-            if input.invocation_num == 0 && !input.last_user_input.trim().is_empty() {
+            let cleaned = clean_hook_query(&input.last_user_input);
+            if input.invocation_num == 0 && !cleaned.is_empty() {
                 let ev = ResolveEvent {
                     event_id: None,
                     kind: EventKind::UserMessage,
-                    text: Some(input.last_user_input.clone()),
+                    text: Some(cleaned),
                     tool_name: None,
                     command_family: None,
                     error_code: None,

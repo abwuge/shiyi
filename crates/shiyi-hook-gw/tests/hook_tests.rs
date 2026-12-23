@@ -234,4 +234,19 @@ fn antigravity_hooks_inject_boot_block_tool_and_relay_post_tool_diagnostics() {
         &[("SHIYI_EXTRACTION_FORK", "1")],
     );
     assert_eq!(forked, json!({}));
+
+    // 5. Wrapper tokens like @[Quote] alone are stripped and do not trigger spurious recall.
+    let stripped = run_hook(
+        &db,
+        "PreInvocation",
+        &json!({
+            "conversationId": "conv-3",
+            "workspacePaths": ["/tmp/shiyi"],
+            "artifactDirectoryPath": art.to_str().unwrap(),
+            "invocationNum": 0,
+            "lastUserInput": "@[Quote]"
+        }),
+        &[],
+    );
+    assert_eq!(stripped, json!({}));
 }
