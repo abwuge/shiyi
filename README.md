@@ -17,12 +17,14 @@ Paste this prompt into your AI coding agent:
 
 > Set up Shiyi (https://github.com/abwuge/shiyi) as my long-term memory system.
 > - Ask whether I want local embedded SQLite mode or a self-hosted `shiyid` server (`ghcr.io/abwuge/shiyi` or the `shiyid` binary).
-> - Run `scripts/install.sh` to install `shiyi`, `shiyi-hook`, and `shiyid`, and configure my current client (Streamable HTTP MCP `/mcp`, plus lifecycle hooks if supported).
+> - Run `scripts/install.sh` (macOS/Linux) or `scripts/install.ps1` (Windows) to install `shiyi`, `shiyi-hook`, and `shiyid`, and configure my current client (Streamable HTTP MCP `/mcp`, plus lifecycle hooks if supported).
 > - If deploying a server, initialize `SHIYI_API_TOKEN` and `SHIYI_OAUTH_PASSWORD` with `shiyid init` and ask before configuring optional embeddings or reverse-proxy settings.
 
 ### Option B: Install Script
 
 Install `shiyi`, `shiyi-hook`, and `shiyid` from the latest [GitHub Release](https://github.com/abwuge/shiyi/releases):
+
+**macOS (Apple Silicon) / Linux:**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/abwuge/shiyi/main/scripts/install.sh | sh
@@ -47,6 +49,27 @@ Bootstrap a self-hosted `shiyid` server (generates `~/.config/shiyi/server.env` 
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/abwuge/shiyi/main/scripts/install.sh | sh -s -- --server
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/abwuge/shiyi/main/scripts/install.ps1 | iex
+```
+
+Install and configure a hook client (`-Client antigravity` or `-Client codex`) or local/server mode:
+
+```powershell
+# Remote server mode
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/abwuge/shiyi/main/scripts/install.ps1))) `
+  -Client antigravity `
+  -Url https://shiyi.example.com `
+  -Token "<api-token>"
+
+# Local embedded SQLite mode (no server required)
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/abwuge/shiyi/main/scripts/install.ps1))) `
+  -Client codex `
+  -Local
 ```
 
 <details>
