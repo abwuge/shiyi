@@ -22,7 +22,7 @@ pub fn handle_mcp_request(
         "initialize" => Ok(json!({
             "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-03-26"),
             "capabilities": { "tools": { "listChanged": false } },
-            "serverInfo": { "name": "shiyi", "version": env!("CARGO_PKG_VERSION") }
+            "serverInfo": { "name": "shiyi", "version": shiyi_core::VERSION }
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_definitions(oauth_enabled) })),

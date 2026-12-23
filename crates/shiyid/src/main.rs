@@ -34,7 +34,7 @@ use crate::{
 };
 
 #[derive(Parser)]
-#[command(name = "shiyid", about = "Centralized Shiyi (拾遗) memory server")]
+#[command(name = "shiyid", version = shiyi_core::VERSION, about = "Centralized Shiyi (拾遗) memory server")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -349,7 +349,7 @@ async fn require_auth(State(s): State<Arc<AppState>>, mut req: Request, next: Ne
 
 async fn healthz(State(s): State<Arc<AppState>>) -> Json<Value> {
     Json(
-        json!({ "status": "ok", "service": "shiyid", "version": env!("CARGO_PKG_VERSION"), "protocol_version": 1, "oauth_enabled": s.oauth_enabled, "embedding_model": s.embedding_model }),
+        json!({ "status": "ok", "service": "shiyid", "version": shiyi_core::VERSION, "protocol_version": 1, "oauth_enabled": s.oauth_enabled, "embedding_model": s.embedding_model }),
     )
 }
 

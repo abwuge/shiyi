@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub const VERSION: &str = match option_env!("SHIYI_VERSION") {
+    Some(v) if !v.is_empty() => v,
+    _ => env!("CARGO_PKG_VERSION"),
+};
 pub const DEFAULT_NAMESPACE: &str = "default";
 pub const DEFAULT_L0_TOKEN_BUDGET: usize = 600;
 pub const MAX_L0_TOKEN_BUDGET: usize = 1200;

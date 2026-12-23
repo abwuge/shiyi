@@ -10,7 +10,7 @@ use shiyi_core::{
 };
 
 #[derive(Parser)]
-#[command(name = "shiyi", about = "Shiyi (拾遗) agent memory CLI")]
+#[command(name = "shiyi", version = shiyi_core::VERSION, about = "Shiyi (拾遗) agent memory CLI")]
 struct Cli {
     #[arg(long, env = "SHIYI_URL")]
     url: Option<String>,

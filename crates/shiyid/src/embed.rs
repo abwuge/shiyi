@@ -89,7 +89,7 @@ pub struct OpenAiEmbedder {
 impl OpenAiEmbedder {
     pub fn new(cfg: EmbeddingConfig, runtime: Handle) -> Result<Self> {
         let http = Client::builder()
-            .user_agent(concat!("shiyid/", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("shiyid/{}", shiyi_core::VERSION))
             .pool_idle_timeout(Duration::from_secs(90))
             .build()
             .map_err(|e| CoreError::Validation(format!("init embedding http client: {e}")))?;

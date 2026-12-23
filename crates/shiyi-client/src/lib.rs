@@ -128,8 +128,7 @@ impl ShiyiClient {
     }
 
     pub fn remote(cfg: RemoteConfig) -> ClientResult<Self> {
-        let mut b =
-            Client::builder().user_agent(concat!("shiyi-client/", env!("CARGO_PKG_VERSION")));
+        let mut b = Client::builder().user_agent(format!("shiyi-client/{}", shiyi_core::VERSION));
         if should_bypass_proxy(&cfg.base_url) {
             b = b.no_proxy();
         }
