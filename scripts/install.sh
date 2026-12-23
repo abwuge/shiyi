@@ -114,16 +114,23 @@ detect_target() {
   os="$(uname -s)"
   arch="$(uname -m)"
   case "$os" in
-    Darwin) os_part="apple-darwin" ;;
-    Linux)  os_part="unknown-linux-gnu" ;;
-    *)      die "Unsupported OS: $os" ;;
+    Darwin)
+      case "$arch" in
+        arm64|aarch64) printf 'aarch64-apple-darwin' ;;
+        *)             die "Unsupported macOS architecture: $arch (only Apple Silicon aarch64 is supported)" ;;
+      esac
+      ;;
+    Linux)
+      case "$arch" in
+        arm64|aarch64) printf 'aarch64-unknown-linux-gnu' ;;
+        x86_64|amd64)  printf 'x86_64-unknown-linux-gnu' ;;
+        *)             die "Unsupported Linux architecture: $arch" ;;
+      esac
+      ;;
+    *)
+      die "Unsupported OS: $os (on Windows, use scripts/install.ps1)"
+      ;;
   esac
-  case "$arch" in
-    arm64|aarch64) arch_part="aarch64" ;;
-    x86_64|amd64)  arch_part="x86_64" ;;
-    *)             die "Unsupported architecture: $arch" ;;
-  esac
-  printf '%s-%s' "$arch_part" "$os_part"
 }
 
 resolve_version() {
