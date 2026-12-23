@@ -458,3 +458,121 @@ fn bilingual_fts_explain_and_secret_redaction() {
         .unwrap();
     assert!(other_report.entries.is_empty());
 }
+
+struct MockSemanticEmbedder {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl shiyi_core::Embedder for MockSemanticEmbedder {
+    fn model_id(&self) -> &str {
+        "mock-embed@4"
+    }
+
+    fn embed(&self, text: &str) -> shiyi_core::Result<Vec<f32>> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let lower = text.to_ascii_lowercase();
+        if lower.contains("gateway") || lower.contains("caddy") || text.contains("网关超时") {
+            Ok(vec![0.95, 0.2, 0.1, 0.05])
+        } else {
+            Ok(vec![0.05, 0.1, 0.95, 0.2])
+        }
+    }
+}
+
+#[test]
+fn hybrid_semantic_recall_backfill_and_google_key_redaction() {
+    let fake_google_key = format!("{}DummyTestGoogleKey0123456789abcdefghijklmno", "AQ.");
+    let scrubbed = redact_secrets(&format!("key={fake_google_key}"));
+    assert!(!scrubbed.contains("DummyTestGoogleKey"));
+    assert!(scrubbed.contains("[REDACTED:GOOGLE_API_KEY]"));
+
+    // Create a claim BEFORE attaching an embedder to verify backfill_embeddings().
+    let engine = MemoryEngine::open_in_memory().unwrap();
+    engine
+        .submit_batch(&BatchProposalRequest {
+            namespace: "default".into(),
+            actor_role: ActorRole::User,
+            actor_id: "hxwu".into(),
+            idempotency_key: None,
+            proposals: vec![ProposalInput {
+                op: ProposalOp::Create {
+                    draft: ClaimDraft {
+                        uri: Some("core://ops/caddy_timeout".into()),
+                        scope: Scope::default(),
+                        kind: ClaimKind::Troubleshooting,
+                        source_kind: SourceKind::AuthorizedMaintainer,
+                        directive_level: DirectiveLevel::Normal,
+                        title: "Caddy upstream gateway timeout".into(),
+                        cue: "Inspect upstream health and Caddy reverse proxy logs.".into(),
+                        body: "Check container networking on amd-2.".into(),
+                        conditions: Conditions::default(),
+                        logical_key: None,
+                        priority: 20,
+                        valid_from_ms: None,
+                        valid_until_ms: None,
+                    },
+                },
+                reason: "ops note".into(),
+                evidences: vec![],
+                expires_at_ms: None,
+            }],
+        })
+        .unwrap();
+
+    let embedder = std::sync::Arc::new(MockSemanticEmbedder {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let engine = engine.with_embedder(embedder.clone());
+    assert_eq!(engine.backfill_embeddings(16).unwrap(), 1);
+    assert_eq!(engine.backfill_embeddings(16).unwrap(), 0);
+
+    // Cross-lingual Chinese query with zero lexical overlap still recalls the English claim.
+    let found = engine.search("default", None, None, "网关超时", 5).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].uri, "core://ops/caddy_timeout");
+
+    let plan = engine
+        .resolve(
+            &ResolveContext::default(),
+            &ResolveEvent {
+                event_id: None,
+                kind: EventKind::UserMessage,
+                text: Some("网关超时怎么排查".into()),
+                tool_name: None,
+                command_family: None,
+                error_code: None,
+                last_change_seq: None,
+                query_embedding: None,
+                embedding_model: None,
+            },
+        )
+        .unwrap();
+    assert!(
+        plan.suggestions
+            .iter()
+            .any(|item| item.uri == "core://ops/caddy_timeout")
+    );
+
+    // ToolCall events must not invoke the embedder.
+    let calls_before = embedder.calls.load(std::sync::atomic::Ordering::SeqCst);
+    let _ = engine
+        .resolve(
+            &ResolveContext::default(),
+            &ResolveEvent {
+                event_id: None,
+                kind: EventKind::ToolCall,
+                text: Some("git status".into()),
+                tool_name: Some("run_command".into()),
+                command_family: Some("git".into()),
+                error_code: None,
+                last_change_seq: None,
+                query_embedding: None,
+                embedding_model: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        embedder.calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls_before
+    );
+}

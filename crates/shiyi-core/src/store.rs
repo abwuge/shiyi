@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -13,14 +13,17 @@ use uuid::Uuid;
 use crate::{
     retrieve::{
         CLAIM_SELECT_C, CLAIM_SELECT_COLS, current_change_seq, explain_query, fetch_changes_since,
-        resolve_plan, resolve_project_alias, row_to_claim,
+        resolve_plan, resolve_project_alias, row_to_claim, scan_embedding_scores,
     },
     schema::{configure_connection, init_schema},
-    text::{build_fts_query, build_fts_text, now_ms, quantize_i8, redact_secrets, sha256_hex},
+    text::{
+        build_fts_query, build_fts_text, claim_embedding_text, now_ms, quantize_i8, redact_secrets,
+        sha256_hex,
+    },
     types::{
         ActorRole, BatchProposalRequest, BatchProposalResult, ChangesResponse, Claim, ClaimDetail,
         ClaimDraft, ClaimStatus, ClaimSummary, ContextPlan, CoreError, CoreExplainReport,
-        DEFAULT_UNDO_RETENTION_DAYS, DirectiveLevel, Embedder, Evidence, EvidenceInput,
+        DEFAULT_UNDO_RETENTION_DAYS, DirectiveLevel, Embedder, EventKind, Evidence, EvidenceInput,
         MaintainReport, ProposalInput, ProposalOp, ProposalOutcome, ProposalVerdict,
         ResolveContext, ResolveEvent, Result, Scope, SourceKind, UndoBatchResult, UndoConflict,
     },
@@ -99,6 +102,7 @@ impl MemoryEngine {
     pub fn resolve(&self, ctx: &ResolveContext, event: &ResolveEvent) -> Result<ContextPlan> {
         let mut ev = event.clone();
         if ev.query_embedding.is_none()
+            && !matches!(ev.kind, EventKind::Boot | EventKind::ToolCall)
             && let (Some(emb), Some(text)) = (&self.embedder, &ev.text)
             && !text.trim().is_empty()
             && let Ok(vec) = emb.embed(text)
@@ -143,8 +147,19 @@ impl MemoryEngine {
         query: &str,
         limit: usize,
     ) -> Result<Vec<Claim>> {
+        let query_vec = if !query.trim().is_empty() {
+            self.embedder.as_ref().and_then(|e| {
+                e.embed(query)
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .map(|v| (e.model_id().to_string(), v))
+            })
+        } else {
+            None
+        };
         self.with_reader(|conn| {
-            let capped = limit.clamp(1, 100) as i64;
+            let cap = limit.clamp(1, 100);
+            let fetch_cap = (cap * 2).max(20) as i64;
             let prefix_like = uri_prefix
                 .filter(|p| !p.is_empty())
                 .map(|p| format!("{p}%"));
@@ -161,6 +176,30 @@ impl MemoryEngine {
                 })
                 .transpose()?
                 .and_then(|s| s.project);
+            if query.trim().is_empty() {
+                let sql = format!(
+                    "SELECT {CLAIM_SELECT_COLS} FROM claims
+                     WHERE namespace = ?1 AND status = 'active'
+                       AND (?2 IS NULL OR scope_project IS NULL OR scope_project = ?2)
+                       AND (?3 IS NULL OR uri LIKE ?3)
+                     ORDER BY priority ASC, updated_at_ms DESC LIMIT ?4"
+                );
+                let mut stmt = conn.prepare_cached(&sql)?;
+                return Ok(stmt
+                    .query_map(
+                        params![
+                            namespace,
+                            resolved_proj.as_deref(),
+                            prefix_like.as_deref(),
+                            cap as i64
+                        ],
+                        row_to_claim,
+                    )?
+                    .collect::<rusqlite::Result<Vec<_>>>()?);
+            }
+
+            let mut by_id: BTreeMap<String, Claim> = BTreeMap::new();
+            let mut rrf: BTreeMap<String, f32> = BTreeMap::new();
             if let Some(fts) = build_fts_query(query, 12) {
                 let sql = format!(
                     "SELECT {CLAIM_SELECT_C} FROM claims_fts JOIN claims c ON c.rowid = claims_fts.rowid
@@ -170,33 +209,122 @@ impl MemoryEngine {
                      ORDER BY bm25(claims_fts) ASC LIMIT ?5"
                 );
                 let mut stmt = conn.prepare_cached(&sql)?;
-                return Ok(stmt
+                let rows = stmt
                     .query_map(
-                        params![&fts, namespace, resolved_proj.as_deref(), prefix_like.as_deref(), capped],
+                        params![
+                            &fts,
+                            namespace,
+                            resolved_proj.as_deref(),
+                            prefix_like.as_deref(),
+                            fetch_cap
+                        ],
                         row_to_claim,
                     )?
-                    .collect::<rusqlite::Result<Vec<_>>>()?);
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                for (rank, c) in rows.into_iter().enumerate() {
+                    *rrf.entry(c.id.clone()).or_default() += 1.0 / (60.0 + rank as f32);
+                    by_id.insert(c.id.clone(), c);
+                }
             }
-            let sql = format!(
-                "SELECT {CLAIM_SELECT_COLS} FROM claims
-                 WHERE namespace = ?1 AND status = 'active'
-                   AND (?2 IS NULL OR scope_project IS NULL OR scope_project = ?2)
-                   AND (?3 IS NULL OR uri LIKE ?3)
-                 ORDER BY priority ASC, updated_at_ms DESC LIMIT ?4"
-            );
-            let mut stmt = conn.prepare_cached(&sql)?;
-            Ok(stmt
-                .query_map(
-                    params![
-                        namespace,
-                        resolved_proj.as_deref(),
-                        prefix_like.as_deref(),
-                        capped
-                    ],
-                    row_to_claim,
-                )?
-                .collect::<rusqlite::Result<Vec<_>>>()?)
+            if let Some((model_id, qvec)) = &query_vec {
+                let (ranked, median) = scan_embedding_scores(
+                    conn,
+                    model_id,
+                    namespace,
+                    resolved_proj.as_deref(),
+                    prefix_like.as_deref(),
+                    false,
+                    qvec,
+                )?;
+                let floor = if median > 0.0 {
+                    0.45f32.max(median + 0.06)
+                } else {
+                    0.45
+                };
+                let get_sql = format!("SELECT {CLAIM_SELECT_COLS} FROM claims WHERE id = ?1");
+                let mut get_stmt = conn.prepare_cached(&get_sql)?;
+                for (rank, (id, sim)) in ranked
+                    .into_iter()
+                    .filter(|(_, s)| *s >= floor)
+                    .take(fetch_cap as usize)
+                    .enumerate()
+                {
+                    *rrf.entry(id.clone()).or_default() +=
+                        1.0 / (60.0 + rank as f32) + sim * 0.001;
+                    if !by_id.contains_key(&id)
+                        && let Ok(c) = get_stmt.query_row(params![&id], row_to_claim)
+                    {
+                        by_id.insert(id, c);
+                    }
+                }
+            }
+            let mut scored: Vec<(String, f32)> = rrf.into_iter().collect();
+            scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            Ok(scored
+                .into_iter()
+                .take(cap)
+                .filter_map(|(id, _)| by_id.remove(&id))
+                .collect())
         })
+    }
+
+    pub fn backfill_embeddings(&self, batch_size: usize) -> Result<usize> {
+        let Some(emb) = &self.embedder else {
+            return Ok(0);
+        };
+        let model_id = emb.model_id().to_string();
+        let batch_cap = batch_size.clamp(1, 64) as i64;
+        let mut total = 0usize;
+        loop {
+            let missing: Vec<(String, String)> = self.with_reader(|conn| {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT c.id, c.title, c.cue, c.body FROM claims c
+                     WHERE c.status = 'active'
+                       AND NOT EXISTS (
+                           SELECT 1 FROM claim_embeddings e
+                           WHERE e.claim_id = c.id AND e.model_id = ?1
+                       )
+                     ORDER BY c.updated_at_ms DESC LIMIT ?2",
+                )?;
+                let rows = stmt
+                    .query_map(params![&model_id, batch_cap], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            claim_embedding_text(
+                                &r.get::<_, String>(1)?,
+                                &r.get::<_, String>(2)?,
+                                &r.get::<_, String>(3)?,
+                            ),
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })?;
+            if missing.is_empty() {
+                break;
+            }
+            let texts: Vec<String> = missing.iter().map(|(_, t)| t.clone()).collect();
+            let vecs = emb.embed_batch(&texts)?;
+            if vecs.len() != missing.len() {
+                return Err(CoreError::Validation(
+                    "embedding batch size mismatch".into(),
+                ));
+            }
+            let mut conn = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut written = 0usize;
+            for ((id, _), vec) in missing.iter().zip(vecs.iter()) {
+                if store_embedding_row(&tx, id, &model_id, vec)? {
+                    written += 1;
+                }
+            }
+            tx.commit()?;
+            total += written;
+            if written == 0 {
+                break;
+            }
+        }
+        Ok(total)
     }
 
     pub fn get_claim(&self, id_or_uri: &str, namespace: &str) -> Result<ClaimDetail> {
@@ -683,18 +811,26 @@ fn apply_proposal(
             ],
         )?;
         Ok(ProposalOutcome {
-            proposal_id,
+            proposal_id: proposal_id.clone(),
             verdict,
             reason,
             claim_id,
             rev,
         })
     };
+    let reject = |msg: &str, c: Option<&Claim>| {
+        finish(
+            ProposalVerdict::Rejected,
+            msg.into(),
+            c.map(|x| x.id.clone()),
+            c.map(|x| x.rev),
+        )
+    };
 
     match &prop.op {
         ProposalOp::Create { draft } => {
             if let Err(msg) = check_draft_governance(actx.actor_role, draft) {
-                return finish(ProposalVerdict::Rejected, msg, None, None);
+                return reject(&msg, None);
             }
             let claim = build_claim_from_draft(tx, namespace, draft, actx.actor_id, actx.now)?;
             let hash = compute_content_hash(&claim);
@@ -705,12 +841,7 @@ fn apply_proposal(
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
             ) {
                 insert_evidences(tx, &claim.scope.namespace, Some(&existing_id), &prop.evidences, actx)?;
-                return finish(
-                    ProposalVerdict::Accepted,
-                    "merged into identical active claim".into(),
-                    Some(existing_id),
-                    Some(rev as u64),
-                );
+                return finish(ProposalVerdict::Accepted, "merged into identical active claim".into(), Some(existing_id), Some(rev as u64));
             }
             if let Some(existing) = find_active_conflict(tx, &claim)? {
                 if claim.source_kind < existing.source_kind {
@@ -756,51 +887,32 @@ fn apply_proposal(
             valid_until_ms,
         } => {
             let Some(current) = load_claim_by_id(tx, claim_id)? else {
-                return finish(
-                    ProposalVerdict::Rejected,
-                    "claim not found".into(),
-                    None,
-                    None,
-                );
+                return reject("claim not found", None);
             };
             check_expected_rev(&current, *expected_rev)?;
             if actx.actor_role == ActorRole::Organizer {
                 if current.source_kind == SourceKind::UserExplicit {
-                    return finish(
-                        ProposalVerdict::Rejected,
-                        "organizer cannot rewrite user_explicit claims".into(),
-                        Some(current.id),
-                        Some(current.rev),
+                    return reject(
+                        "organizer cannot rewrite user_explicit claims",
+                        Some(&current),
                     );
                 }
                 if scope
                     .as_ref()
                     .is_some_and(|s| s.is_wider_than(&current.scope))
                 {
-                    return finish(
-                        ProposalVerdict::Rejected,
-                        "organizer cannot widen claim scope".into(),
-                        Some(current.id),
-                        Some(current.rev),
-                    );
+                    return reject("organizer cannot widen claim scope", Some(&current));
                 }
                 if directive_level.is_some_and(|d| d > current.directive_level) {
-                    return finish(
-                        ProposalVerdict::Rejected,
-                        "organizer cannot elevate directive_level".into(),
-                        Some(current.id),
-                        Some(current.rev),
-                    );
+                    return reject("organizer cannot elevate directive_level", Some(&current));
                 }
             }
             if *directive_level == Some(DirectiveLevel::MandatoryBlock)
                 && current.source_kind != SourceKind::UserExplicit
             {
-                return finish(
-                    ProposalVerdict::Rejected,
-                    "mandatory_block requires user_explicit provenance".into(),
-                    Some(current.id),
-                    Some(current.rev),
+                return reject(
+                    "mandatory_block requires user_explicit provenance",
+                    Some(&current),
                 );
             }
             let mut next = current.clone();
@@ -855,26 +967,19 @@ fn apply_proposal(
             draft,
         } => {
             let Some(old) = load_claim_by_id(tx, old_claim_id)? else {
-                return finish(
-                    ProposalVerdict::Rejected,
-                    "old claim not found".into(),
-                    None,
-                    None,
-                );
+                return reject("old claim not found", None);
             };
             check_expected_rev(&old, *expected_rev)?;
             if let Err(msg) = check_draft_governance(actx.actor_role, draft) {
-                return finish(ProposalVerdict::Rejected, msg, None, None);
+                return reject(&msg, None);
             }
             if (actx.actor_role == ActorRole::Organizer
                 && old.source_kind == SourceKind::UserExplicit)
                 || draft.source_kind < old.source_kind
             {
-                return finish(
-                    ProposalVerdict::Rejected,
-                    "cannot supersede higher-authority or user_explicit claim".into(),
-                    Some(old.id),
-                    Some(old.rev),
+                return reject(
+                    "cannot supersede higher-authority or user_explicit claim",
+                    Some(&old),
                 );
             }
             let claim = build_claim_from_draft(tx, namespace, draft, actx.actor_id, actx.now)?;
@@ -896,23 +1001,13 @@ fn apply_proposal(
             canonical_claim_id,
         } => {
             if duplicate_claim_id == canonical_claim_id {
-                return finish(
-                    ProposalVerdict::Rejected,
-                    "cannot fold claim into itself".into(),
-                    None,
-                    None,
-                );
+                return reject("cannot fold claim into itself", None);
             }
             let (Some(dup), Some(_)) = (
                 load_claim_by_id(tx, duplicate_claim_id)?,
                 load_claim_by_id(tx, canonical_claim_id)?,
             ) else {
-                return finish(
-                    ProposalVerdict::Rejected,
-                    "claim not found".into(),
-                    None,
-                    None,
-                );
+                return reject("claim not found", None);
             };
             add_edge(
                 tx,
@@ -943,22 +1038,15 @@ fn apply_proposal(
                 ClaimStatus::Revoked
             };
             let Some(current) = load_claim_by_id(tx, claim_id)? else {
-                return finish(
-                    ProposalVerdict::Rejected,
-                    "claim not found".into(),
-                    None,
-                    None,
-                );
+                return reject("claim not found", None);
             };
             check_expected_rev(&current, *expected_rev)?;
             if actx.actor_role == ActorRole::Organizer
                 && current.source_kind == SourceKind::UserExplicit
             {
-                return finish(
-                    ProposalVerdict::Rejected,
-                    "organizer cannot modify user_explicit claims".into(),
-                    Some(current.id),
-                    Some(current.rev),
+                return reject(
+                    "organizer cannot modify user_explicit claims",
+                    Some(&current),
                 );
             }
             let next = apply_status_transition(tx, actx, &current, status)?;
@@ -990,12 +1078,7 @@ fn apply_proposal(
             alias_uri,
         } => {
             let Some(c) = load_claim_by_id(tx, claim_id)? else {
-                return finish(
-                    ProposalVerdict::Rejected,
-                    "claim not found".into(),
-                    None,
-                    None,
-                );
+                return reject("claim not found", None);
             };
             tx.execute(
                 "INSERT OR REPLACE INTO claim_aliases(namespace, alias_uri, claim_id) VALUES (?1, ?2, ?3)",
@@ -1203,27 +1286,32 @@ fn insert_evidences(
     Ok(())
 }
 
+fn store_embedding_row(
+    tx: &Connection,
+    claim_id: &str,
+    model_id: &str,
+    vec: &[f32],
+) -> Result<bool> {
+    if vec.is_empty() {
+        return Ok(false);
+    }
+    let (scale, bytes) = quantize_i8(vec);
+    tx.execute(
+        "INSERT OR REPLACE INTO claim_embeddings(claim_id, model_id, dims, scale, vec_i8) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![claim_id, model_id, vec.len() as i64, f64::from(scale), bytes],
+    )?;
+    Ok(true)
+}
+
 fn maybe_store_embedding(
     tx: &Connection,
     claim: &Claim,
     embedder: Option<&dyn Embedder>,
 ) -> Result<()> {
     let Some(emb) = embedder else { return Ok(()) };
-    if let Ok(vec) = emb.embed(&format!("{} {}", claim.title, claim.cue))
-        && !vec.is_empty()
-    {
-        let (scale, bytes) = quantize_i8(&vec);
-        tx.execute(
-            "INSERT OR REPLACE INTO claim_embeddings(claim_id, model_id, dims, scale, vec_i8)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                &claim.id,
-                emb.model_id(),
-                vec.len() as i64,
-                f64::from(scale),
-                bytes
-            ],
-        )?;
+    let text = claim_embedding_text(&claim.title, &claim.cue, &claim.body);
+    if let Ok(vec) = emb.embed(&text) {
+        let _ = store_embedding_row(tx, &claim.id, emb.model_id(), &vec)?;
     }
     Ok(())
 }

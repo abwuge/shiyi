@@ -172,6 +172,17 @@ fn glob_rec(p: &[char], t: &[char]) -> bool {
     }
 }
 
+/// Builds concise text for embedding a claim (title, cue, and body snippet).
+pub fn claim_embedding_text(title: &str, cue: &str, body: &str) -> String {
+    let mut out = format!("{title}\n{cue}");
+    let body = body.trim();
+    if !body.is_empty() {
+        out.push('\n');
+        out.extend(body.chars().take(400));
+    }
+    out
+}
+
 /// Quantizes an `f32` vector into `i8` plus scale factor (4x smaller in SQLite).
 pub fn quantize_i8(vec: &[f32]) -> (f32, Vec<u8>) {
     let max_abs = vec.iter().fold(0.0f32, |acc, &v| acc.max(v.abs()));
@@ -212,18 +223,20 @@ pub fn cosine_i8(query: &[f32], scale: f32, stored: &[u8]) -> f32 {
 /// Scrubs common credentials and PEM private keys before crossing any trust boundary.
 pub fn redact_secrets(input: &str) -> String {
     let mut text = redact_pem_blocks(input);
-    for (prefix, label) in [
-        ("sk-proj-", "OPENAI_KEY"),
-        ("sk-ant-", "API_KEY"),
-        ("sk-", "API_KEY"),
-        ("ghp_", "GITHUB_TOKEN"),
-        ("gho_", "GITHUB_TOKEN"),
-        ("github_pat_", "GITHUB_TOKEN"),
-        ("AKIA", "AWS_KEY"),
-        ("cfat_", "CLOUDFLARE_TOKEN"),
-        ("shiyi_", "SHIYI_TOKEN"),
+    for (prefix, label, min_len) in [
+        ("sk-proj-", "OPENAI_KEY", 16),
+        ("sk-ant-", "API_KEY", 16),
+        ("sk-", "API_KEY", 16),
+        ("ghp_", "GITHUB_TOKEN", 16),
+        ("gho_", "GITHUB_TOKEN", 16),
+        ("github_pat_", "GITHUB_TOKEN", 16),
+        ("AKIA", "AWS_KEY", 16),
+        ("cfat_", "CLOUDFLARE_TOKEN", 16),
+        ("shiyi_", "SHIYI_TOKEN", 16),
+        ("AIza", "GOOGLE_API_KEY", 24),
+        ("AQ.", "GOOGLE_API_KEY", 24),
     ] {
-        text = redact_prefixed_token(&text, prefix, label, 16);
+        text = redact_prefixed_token(&text, prefix, label, min_len);
     }
     text = redact_bearer_tokens(&text);
     text

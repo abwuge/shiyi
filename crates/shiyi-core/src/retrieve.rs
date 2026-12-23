@@ -235,30 +235,44 @@ fn load_folded_map(conn: &Connection, ids: &[String]) -> Result<BTreeMap<String,
     Ok(map)
 }
 
-fn load_embedding_scores(
+pub fn scan_embedding_scores(
     conn: &Connection,
     model_id: &str,
+    namespace: &str,
+    project: Option<&str>,
+    uri_prefix: Option<&str>,
+    exclude_boot: bool,
     query_vec: &[f32],
-    candidate_ids: &BTreeSet<String>,
-) -> Result<BTreeMap<String, f32>> {
-    let mut scores = BTreeMap::new();
+) -> Result<(Vec<(String, f32)>, f32)> {
+    let mut scores = Vec::new();
     let mut stmt = conn.prepare_cached(
-        "SELECT claim_id, scale, vec_i8 FROM claim_embeddings WHERE model_id = ?1",
+        "SELECT e.claim_id, e.scale, e.vec_i8
+         FROM claim_embeddings e JOIN claims c ON c.id = e.claim_id
+         WHERE e.model_id = ?1 AND c.namespace = ?2 AND c.status = 'active'
+           AND (?3 = 0 OR c.always_boot = 0)
+           AND (?4 IS NULL OR c.scope_project IS NULL OR c.scope_project = ?4)
+           AND (?5 IS NULL OR c.uri LIKE ?5)",
     )?;
-    let mut rows = stmt.query(params![model_id])?;
+    let mut rows = stmt.query(params![
+        model_id,
+        namespace,
+        i64::from(exclude_boot),
+        project,
+        uri_prefix
+    ])?;
     while let Some(r) = rows.next()? {
         let id: String = r.get(0)?;
-        if !candidate_ids.is_empty() && !candidate_ids.contains(&id) {
-            continue;
-        }
-        let scale: f32 = r.get::<_, f64>(1)? as f32;
+        let scale = r.get::<_, f64>(1)? as f32;
         let blob: Vec<u8> = r.get(2)?;
-        let sim = cosine_i8(query_vec, scale, &blob);
-        if sim > 0.25 {
-            scores.insert(id, sim);
-        }
+        scores.push((id, cosine_i8(query_vec, scale, &blob)));
     }
-    Ok(scores)
+    scores.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let median = if scores.len() >= 5 {
+        scores[scores.len() / 2].1.max(0.0)
+    } else {
+        0.0
+    };
+    Ok((scores, median))
 }
 
 fn has_specific_conditions(c: &Conditions) -> bool {
@@ -468,13 +482,58 @@ pub fn resolve_plan(
         }
     }
 
-    // 4. Optional i8 embedding rerank (model-versioned).
-    if let (Some(qvec), Some(model_id)) = (&event.query_embedding, &event.embedding_model) {
-        let vec_scores = load_embedding_scores(conn, model_id, qvec, &candidate_id_set)?;
+    // 4. Optional i8 embedding rerank + independent semantic recall (model-versioned).
+    if !matches!(event.kind, EventKind::Boot | EventKind::ToolCall)
+        && let (Some(qvec), Some(model_id)) = (&event.query_embedding, &event.embedding_model)
+    {
+        let (ranked, median) = scan_embedding_scores(
+            conn,
+            model_id,
+            ns,
+            ctx.scope.project.as_deref(),
+            None,
+            true,
+            qvec,
+        )?;
+        let score_map: BTreeMap<&str, f32> =
+            ranked.iter().map(|(id, s)| (id.as_str(), *s)).collect();
         for (claim, score, reasons, _) in &mut scored_candidates {
-            if let Some(&sim) = vec_scores.get(&claim.id) {
-                *score = *score * 0.6 + sim * 0.4;
+            if let Some(&sim) = score_map.get(claim.id.as_str())
+                && sim >= 0.35
+            {
+                *score = *score * 0.65 + sim * 0.35;
                 reasons.push(format!("vec_sim={sim:.2}"));
+            }
+        }
+        let floor = if median > 0.0 {
+            0.54f32.max(median + 0.10)
+        } else {
+            0.54
+        };
+        let get_sql = format!("SELECT {CLAIM_SELECT_COLS} FROM claims WHERE id = ?1");
+        let mut get_stmt = conn.prepare_cached(&get_sql)?;
+        let mut added = 0usize;
+        for (id, sim) in ranked {
+            if sim < floor || added >= 6 {
+                break;
+            }
+            if seen_ids.contains(&id) || candidate_id_set.contains(&id) {
+                continue;
+            }
+            if let Ok(claim) = get_stmt.query_row(params![&id], row_to_claim) {
+                let (ok, mut reasons, _) = evaluate_claim_match(&claim, &ctx, event, now);
+                if !ok {
+                    continue;
+                }
+                let total_score = 0.70 * sim
+                    + f32::from(claim.scope.specificity()) * 0.05
+                    + (100 - claim.priority.clamp(0, 100)) as f32 * 0.002;
+                reasons.push(format!("vec_recall={sim:.2}"));
+                let is_req =
+                    claim.source_kind == SourceKind::UserExplicit && claim.kind == ClaimKind::Rule;
+                candidate_id_set.insert(claim.id.clone());
+                scored_candidates.push((claim, total_score, reasons, is_req));
+                added += 1;
             }
         }
     }

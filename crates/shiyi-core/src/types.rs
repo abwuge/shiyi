@@ -580,4 +580,7 @@ pub struct ClaimDetail {
 pub trait Embedder: Send + Sync {
     fn model_id(&self) -> &str;
     fn embed(&self, text: &str) -> Result<Vec<f32>>;
+    fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        texts.iter().map(|t| self.embed(t)).collect()
+    }
 }
