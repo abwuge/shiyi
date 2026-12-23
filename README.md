@@ -1,70 +1,84 @@
+<div align="center">
+
 # Shiyi (拾遗)
 
-Shiyi (*拾遗*) is a Rust long-term memory system for AI agents. It combines a synchronous SQLite WAL + FTS5 core engine with proactive context injection, multi-device synchronization, and reversible batch updates.
+[![Release](https://img.shields.io/github/v/release/abwuge/shiyi?include_prereleases&label=release)](https://github.com/abwuge/shiyi/releases)
+[![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-blue.svg)](LICENSE)
 
-## Supported Clients
+Long-term memory system for AI agents, combining a synchronous SQLite WAL + FTS5 engine with proactive hook injection, Streamable HTTP MCP, and reversible batch updates.
 
-- **Antigravity**: Native plugin (`clients/antigravity/`) with lifecycle hooks (`SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) for proactive context injection, error diagnostics, and user-authorized tool blocking, paired with Streamable HTTP MCP tools.
-- **ChatGPT**: Streamable HTTP MCP endpoint (`/mcp`) with embedded OAuth 2.1 (Dynamic Client Registration, PKCE S256, and persistent rotating refresh tokens) for ChatGPT Apps and Connectors (`clients/chatgpt/`).
-- **CLI**: `shiyi` command-line client for local embedded or remote server operation.
+Pre-0.1.0 — versioned with [PrideVer](https://pridever.org).
+
+</div>
 
 ## Quick Start
 
-### 1. Run the Centralized Server (`shiyid`)
+### Option A: Agent Prompt
 
-Generate a bearer token and an OAuth deployment key:
+Paste this prompt into your AI coding agent:
 
-```bash
-shiyid init
+> Set up Shiyi (https://github.com/abwuge/shiyi) as my long-term memory system.
+> - Ask whether I want local embedded SQLite mode or a self-hosted `shiyid` server (`ghcr.io/abwuge/shiyi` or the `shiyid` binary).
+> - Run `scripts/install.sh` to install `shiyi`, `shiyi-hook`, and `shiyid`, and configure my current client (Streamable HTTP MCP `/mcp`, plus lifecycle hooks if supported).
+> - If deploying a server, initialize `SHIYI_API_TOKEN` and `SHIYI_OAUTH_PASSWORD` with `shiyid init` and ask before configuring optional embeddings or reverse-proxy settings.
+
+### Option B: Install Script
+
+Install `shiyi`, `shiyi-hook`, and `shiyid` from the latest [GitHub Release](https://github.com/abwuge/shiyi/releases):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/abwuge/shiyi/main/scripts/install.sh | sh
 ```
 
-Start the server locally:
+Install and configure a hook client in one command (`--client antigravity` or `--client codex`):
 
-```bash
-SHIYI_API_TOKEN="<api-token>" \
-SHIYI_PUBLIC_BASE_URL="https://shiyi.example.com" \
-SHIYI_OAUTH_PASSWORD="<oauth-key>" \
-shiyid serve --listen 127.0.0.1:7420 --data-dir ./data
+```sh
+# Remote server mode
+curl -fsSL https://raw.githubusercontent.com/abwuge/shiyi/main/scripts/install.sh | sh -s -- \
+  --client antigravity \
+  --url https://shiyi.example.com \
+  --token "<api-token>"
+
+# Local embedded SQLite mode (no server required)
+curl -fsSL https://raw.githubusercontent.com/abwuge/shiyi/main/scripts/install.sh | sh -s -- \
+  --client codex \
+  --local
 ```
 
-When binding a non-loopback interface behind a TLS reverse proxy (such as Caddy), pass `--trust-proxy` (or `SHIYI_TRUST_PROXY=true`).
+Bootstrap a self-hosted `shiyid` server (generates `~/.config/shiyi/server.env` via `shiyid init`):
 
-To enable optional hybrid semantic recall (OpenAI-compatible `/v1/embeddings` API stored as quantized `i8` vectors in SQLite), set:
-
-```bash
-SHIYI_EMBEDDING_URL="https://generativelanguage.googleapis.com/v1beta/openai/embeddings" \
-SHIYI_EMBEDDING_API_KEY="<api-key>" \
-SHIYI_EMBEDDING_MODEL="gemini-embedding-2"
+```sh
+curl -fsSL https://raw.githubusercontent.com/abwuge/shiyi/main/scripts/install.sh | sh -s -- --server
 ```
 
-Optionally set `SHIYI_EMBEDDING_DIMENSIONS` (for example `768`) to truncate MRL vectors. Existing active claims are backfilled automatically in the background on startup. When these variables are unset, `shiyid` runs in zero-dependency lexical + conditional mode.
+<details>
+<summary>Server environment options (Docker, reverse proxy, and optional embeddings)</summary>
 
-### 2. Connect Antigravity
+- Container image: `ghcr.io/abwuge/shiyi` (multi-arch `linux/amd64` and `linux/arm64`, listens on `0.0.0.0:7420`, persists data under `/var/lib/shiyi`).
+- Reverse proxy: pass `--trust-proxy` (or `SHIYI_TRUST_PROXY=true`) when binding a non-loopback address behind TLS termination.
+- OAuth 2.1 (for ChatGPT and other OAuth MCP clients): set `SHIYI_PUBLIC_BASE_URL` and `SHIYI_OAUTH_PASSWORD`.
+- Optional hybrid semantic recall (OpenAI-compatible `/v1/embeddings` stored as quantized `i8` vectors in SQLite): set `SHIYI_EMBEDDING_URL`, `SHIYI_EMBEDDING_API_KEY`, `SHIYI_EMBEDDING_MODEL`, and optionally `SHIYI_EMBEDDING_DIMENSIONS`. Existing active claims backfill automatically in the background on startup; when unset, `shiyid` runs in lexical + conditional mode.
 
-1. Install `shiyi-hook` and `shiyi` onto your `PATH`.
-2. Create `~/.config/shiyi/client.json` (mode `0600`):
+</details>
 
-```json
-{
-  "url": "https://shiyi.example.com",
-  "token": "<api-token>",
-  "namespace": "default"
-}
-```
+## Supported Clients
 
-3. Copy `clients/antigravity/` to `~/.gemini/config/plugins/shiyi/` and set the bearer token in `mcp_config.json`.
+### 1. MCP-Compatible Clients
 
-### 3. Connect ChatGPT
+Any client that supports **Streamable HTTP MCP** can connect directly to `/mcp`:
 
-See [clients/chatgpt/README.md](clients/chatgpt/README.md) to register `https://shiyi.example.com/mcp` as an OAuth MCP connector.
+- **Bearer authentication**: Send `Authorization: Bearer <api-token>` in MCP request headers.
+- **OAuth 2.1**: Embedded Dynamic Client Registration, PKCE S256, and persistent rotating refresh tokens for hosted clients such as ChatGPT Apps and Connectors ([clients/chatgpt/README.md](clients/chatgpt/README.md)).
+- Exposes `memory_resolve`, `memory_search`, `memory_get`, `memory_propose`, `memory_explain`, `memory_undo_batch`, `memory_lifecycle`, and `memory_maintain`.
 
-## Core Operations
+### 2. Hook-Protocol-Compatible Clients
 
-- **Proactive resolution**: `shiyi resolve --event user_message --text "deploy caddy"`
-- **Propose a rule**: `shiyi propose --title "No force push" --cue "Never force push main" --source user_explicit --directive mandatory_block --tool run_command --keyword "--force"`
-- **Diagnose missed recall**: `shiyi explain "force push"`
-- **Revert an organization batch**: `shiyi undo-batch <batch-id>`
-- **Lifecycle transitions**: `shiyi lifecycle <claim-id> archive|revoke|purge`
+Clients with command-based lifecycle hooks (`SessionStart`, `PreInvocation` / `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`) pair `shiyi-hook` with MCP for automatic L0/L1 context injection, tool-error diagnostics, and `user_explicit` hard-blocking on `PreToolUse`:
+
+- **Antigravity** (`clients/antigravity/`): Native plugin bundling lifecycle hooks, Streamable HTTP MCP config, and agent rules.
+- **Codex** (`clients/codex/`): `shiyi-hook --host codex` with `~/.codex/hooks.json` and Streamable HTTP MCP ([clients/codex/README.md](clients/codex/README.md)).
+
+`shiyi-hook` works against either a remote `shiyid` server or a local embedded SQLite database.
 
 ## Trust and Lifecycle Boundaries
 
@@ -73,7 +87,3 @@ See [clients/chatgpt/README.md](clients/chatgpt/README.md) to register `https://
 - **Organizer limits**: `actor_role = organizer` can fold duplicates, annotate relations, and archive non-explicit entries, but cannot rewrite `user_explicit` rules, widen scope, elevate directive level, or purge claims.
 - **Undo protection**: `undo-batch` appends reverse changes with monotonically increasing revision numbers and preserves claims modified after the reverted batch.
 - **Forgetting**: `archive` is reversible; `revoke` immediately stops distribution; `purge` permanently erases content, indexes, and historical audit snapshots.
-
-## License
-
-Licensed under the **MIT + NO CLAUDE License (MITNC-1.0)** (`LicenseRef-MITNC-1.0`). See [LICENSE](LICENSE).
