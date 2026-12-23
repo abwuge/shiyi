@@ -29,6 +29,16 @@ shiyid serve --listen 127.0.0.1:7420 --data-dir ./data
 
 When binding a non-loopback interface behind a TLS reverse proxy (such as Caddy), pass `--trust-proxy` (or `SHIYI_TRUST_PROXY=true`).
 
+To enable optional hybrid semantic recall (OpenAI-compatible `/v1/embeddings` API stored as quantized `i8` vectors in SQLite), set:
+
+```bash
+SHIYI_EMBEDDING_URL="https://generativelanguage.googleapis.com/v1beta/openai/embeddings" \
+SHIYI_EMBEDDING_API_KEY="<api-key>" \
+SHIYI_EMBEDDING_MODEL="gemini-embedding-2"
+```
+
+Optionally set `SHIYI_EMBEDDING_DIMENSIONS` (for example `768`) to truncate MRL vectors. Existing active claims are backfilled automatically in the background on startup. When these variables are unset, `shiyid` runs in zero-dependency lexical + conditional mode.
+
 ### 2. Connect Antigravity
 
 1. Install `shiyi-hook` and `shiyi` onto your `PATH`.
