@@ -25,8 +25,8 @@ jobs:
             os: ubuntu-22.04-arm
           - target: aarch64-apple-darwin
             os: macos-latest
-          - target: x86_64-apple-darwin
-            os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -44,7 +44,8 @@ jobs:
         env:
           SHIYI_VERSION: ${{ steps.ver.outputs.version }}
         run: cargo build --release --locked --target ${{ matrix.target }} --bins
-      - name: Package release archive
+      - name: Package release archive (Unix)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
@@ -60,12 +61,29 @@ jobs:
           else
             shasum -a 256 "${stage}.tar.gz" > "${stage}.tar.gz.sha256"
           fi
+      - name: Package release archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = "shiyi-${{ matrix.target }}"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/shiyi.exe" "$stage/"
+          Copy-Item "target/${{ matrix.target }}/release/shiyi-hook.exe" "$stage/"
+          Copy-Item "target/${{ matrix.target }}/release/shiyid.exe" "$stage/"
+          Copy-Item LICENSE, README.md "$stage/"
+          $archive = "$stage.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $archive -Force
+          $hash = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText("$archive.sha256", "$hash  $archive`n", [System.Text.UTF8Encoding]::new($false))
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
           path: |
             shiyi-${{ matrix.target }}.tar.gz
             shiyi-${{ matrix.target }}.tar.gz.sha256
+            shiyi-${{ matrix.target }}.zip
+            shiyi-${{ matrix.target }}.zip.sha256
 
   publish-release:
     name: Publish GitHub Release

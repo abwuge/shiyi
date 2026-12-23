@@ -11,8 +11,12 @@ env:
 
 jobs:
   rust:
-    name: Rust check & test
-    runs-on: ubuntu-latest
+    name: Rust check & test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -20,8 +24,9 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-rust
+          shared-key: ci-rust-${{ matrix.os }}
       - name: Check formatting
+        if: matrix.os == 'ubuntu-latest'
         run: cargo fmt --all -- --check
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings
@@ -37,6 +42,14 @@ jobs:
         run: |
           shellcheck scripts/install.sh
           python3 -m py_compile .github/scripts/release_notes.py
+          pwsh -NoProfile -Command '
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile("scripts/install.ps1", [ref]$null, [ref]$errors)
+            if ($errors -and $errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_.ToString() }
+              exit 1
+            }
+          '
 
   docker:
     name: Docker build
