@@ -30,12 +30,11 @@ function Resolve-ShiyiVersion {
     if ($Version) {
         return $Version
     }
-    $headers = @{ 'User-Agent' = 'shiyi-installer' }
-    $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=1" -Headers $headers
-    if (-not $releases -or -not $releases[0].tag_name) {
-        throw "No GitHub Release found for $Repo. Pass -Version <tag> or build from source."
+    $atom = (Invoke-WebRequest -Uri "https://github.com/$Repo/releases.atom" -UseBasicParsing).Content
+    if ($atom -match '/releases/tag/([^"<?&]+)') {
+        return [string]$Matches[1]
     }
-    return [string]$releases[0].tag_name
+    throw "No GitHub Release found for $Repo. Pass -Version <tag> or build from source."
 }
 
 function Verify-Checksum {

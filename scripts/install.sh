@@ -138,9 +138,9 @@ resolve_version() {
     printf '%s' "$VERSION"
     return
   fi
-  tag="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases?per_page=1" \
-    | tr ',' '\n' \
-    | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+  # Fetch the newest release (including pre-releases) via releases.atom to avoid API rate limits.
+  tag="$(curl -fsSL "https://github.com/${REPO}/releases.atom" \
+    | sed -n 's|.*/releases/tag/\([^"<?&]*\)".*|\1|p' \
     | head -n 1)"
   [ -n "$tag" ] || die "No GitHub Release found for ${REPO}. Pass --version <tag> or build from source."
   printf '%s' "$tag"
