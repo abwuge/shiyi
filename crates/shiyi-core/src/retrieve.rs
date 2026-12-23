@@ -390,8 +390,10 @@ pub fn resolve_plan(
         scored_candidates.push((claim, 0.85 + bonus, reasons, is_req));
     }
 
-    // 3. Scope-and-status-filtered FTS5 lexical candidates (never truncating before scope/status filter).
+    // 3. Scope-and-status-filtered FTS5 lexical candidates (skipped on Boot/ToolCall so boot rules
+    //    stay in L0 and ToolCall matches only explicit tool/command conditional rules).
     let query_text = match event.kind {
+        EventKind::Boot | EventKind::ToolCall => String::new(),
         EventKind::ToolResult => [
             event.tool_name.as_deref(),
             event.command_family.as_deref(),
@@ -410,6 +412,7 @@ pub fn resolve_plan(
             "SELECT {CLAIM_SELECT_C}, bm25(claims_fts) AS rank
              FROM claims_fts JOIN claims c ON c.rowid = claims_fts.rowid
              WHERE claims_fts MATCH ?1 AND c.namespace = ?2 AND c.status = 'active'
+               AND c.always_boot = 0
                AND (c.scope_project IS NULL OR c.scope_project = ?3)
              ORDER BY rank ASC LIMIT 40"
         );
