@@ -59,7 +59,7 @@ pub const CLAIM_SELECT_COLS: &str = "id, uri, scope_json, kind, status, source_k
     directive_level, title, cue, body, conditions_json, logical_key, priority, \
     valid_from_ms, valid_until_ms, rev, created_at_ms, updated_at_ms, created_by, updated_by";
 
-const CLAIM_SELECT_C: &str = "c.id, c.uri, c.scope_json, c.kind, c.status, c.source_kind, \
+pub const CLAIM_SELECT_C: &str = "c.id, c.uri, c.scope_json, c.kind, c.status, c.source_kind, \
     c.directive_level, c.title, c.cue, c.body, c.conditions_json, c.logical_key, c.priority, \
     c.valid_from_ms, c.valid_until_ms, c.rev, c.created_at_ms, c.updated_at_ms, c.created_by, c.updated_by";
 

@@ -46,12 +46,12 @@ fn tool_definitions(oauth_enabled: bool) -> Vec<Value> {
         ),
         (
             "memory_search",
-            "Search active memories by lexical query and optional project.",
-            json!({"type":"object","properties":{"query":{"type":"string"},"namespace":{"type":"string"},"project":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100}},"required":["query"]}),
+            "Search or browse active memories by lexical query, optional project, or URI prefix.",
+            json!({"type":"object","properties":{"query":{"type":"string"},"namespace":{"type":"string"},"project":{"type":"string"},"uri_prefix":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100}}}),
         ),
         (
             "memory_get",
-            "Fetch full L2 claim body, evidence lineage, and relations by ID or URI.",
+            "Fetch full L2 claim body, aliases, child memories, evidence lineage, and relations by ID or URI.",
             json!({"type":"object","properties":{"id_or_uri":{"type":"string"},"namespace":{"type":"string"}},"required":["id_or_uri"]}),
         ),
         (
@@ -143,10 +143,11 @@ fn handle_tool_call(
         "memory_search" => {
             let q = args.get("query").and_then(Value::as_str).unwrap_or("");
             let proj = args.get("project").and_then(Value::as_str);
+            let prefix = args.get("uri_prefix").and_then(Value::as_str);
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(10) as usize;
             tool_res(
                 engine
-                    .search(ns, proj, q, limit)
+                    .search(ns, proj, prefix, q, limit)
                     .map(|claims| json!({ "claims": claims })),
             )
         }

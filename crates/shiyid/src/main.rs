@@ -89,6 +89,8 @@ struct SearchBody {
     #[serde(default = "default_ns")]
     namespace: String,
     project: Option<String>,
+    uri_prefix: Option<String>,
+    #[serde(default)]
     query: String,
     #[serde(default = "default_limit")]
     limit: usize,
@@ -194,7 +196,13 @@ async fn main() {
                     post(
                         |State(s): State<Arc<AppState>>, Json(b): Json<SearchBody>| async move {
                             run_core(s.engine.clone(), move |e| {
-                                e.search(&b.namespace, b.project.as_deref(), &b.query, b.limit)
+                                e.search(
+                                    &b.namespace,
+                                    b.project.as_deref(),
+                                    b.uri_prefix.as_deref(),
+                                    &b.query,
+                                    b.limit,
+                                )
                             })
                             .await
                         },

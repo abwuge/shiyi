@@ -44,97 +44,55 @@ CREATE INDEX IF NOT EXISTS idx_claims_boot ON claims(namespace, priority, id)
     WHERE always_boot = 1 AND status = 'active';
 
 CREATE TABLE IF NOT EXISTS claim_aliases (
-    namespace   TEXT NOT NULL,
-    alias_uri   TEXT NOT NULL,
-    claim_id    TEXT NOT NULL REFERENCES claims(id) ON DELETE CASCADE,
+    namespace TEXT NOT NULL, alias_uri TEXT NOT NULL,
+    claim_id TEXT NOT NULL REFERENCES claims(id) ON DELETE CASCADE,
     PRIMARY KEY (namespace, alias_uri)
 );
-
 CREATE TABLE IF NOT EXISTS project_aliases (
-    namespace   TEXT NOT NULL,
-    alias       TEXT NOT NULL,
-    project_id  TEXT NOT NULL,
+    namespace TEXT NOT NULL, alias TEXT NOT NULL, project_id TEXT NOT NULL,
     PRIMARY KEY (namespace, alias)
 );
-
 CREATE TABLE IF NOT EXISTS evidences (
-    id              TEXT PRIMARY KEY,
-    namespace       TEXT NOT NULL,
-    claim_id        TEXT REFERENCES claims(id) ON DELETE SET NULL,
-    source_kind     TEXT NOT NULL,
-    origin_id       TEXT NOT NULL,
-    derived_from_id TEXT,
-    summary         TEXT NOT NULL,
-    observed_at_ms  INTEGER NOT NULL,
-    created_by      TEXT NOT NULL
+    id TEXT PRIMARY KEY, namespace TEXT NOT NULL,
+    claim_id TEXT REFERENCES claims(id) ON DELETE SET NULL,
+    source_kind TEXT NOT NULL, origin_id TEXT NOT NULL, derived_from_id TEXT,
+    summary TEXT NOT NULL, observed_at_ms INTEGER NOT NULL, created_by TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_evidences_claim ON evidences(claim_id);
-
 CREATE TABLE IF NOT EXISTS proposals (
-    id              TEXT PRIMARY KEY,
-    batch_id        TEXT NOT NULL,
-    namespace       TEXT NOT NULL,
-    actor_role      TEXT NOT NULL,
-    actor_id        TEXT NOT NULL,
-    op_json         TEXT NOT NULL,
-    verdict         TEXT NOT NULL,
-    reason          TEXT NOT NULL,
-    claim_id        TEXT,
-    expires_at_ms   INTEGER,
-    created_at_ms   INTEGER NOT NULL
+    id TEXT PRIMARY KEY, batch_id TEXT NOT NULL, namespace TEXT NOT NULL,
+    actor_role TEXT NOT NULL, actor_id TEXT NOT NULL, op_json TEXT NOT NULL,
+    verdict TEXT NOT NULL, reason TEXT NOT NULL, claim_id TEXT,
+    expires_at_ms INTEGER, created_at_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_proposals_verdict ON proposals(namespace, verdict, expires_at_ms);
-
 CREATE TABLE IF NOT EXISTS claim_edges (
-    src_id          TEXT NOT NULL REFERENCES claims(id) ON DELETE CASCADE,
-    dst_id          TEXT NOT NULL REFERENCES claims(id) ON DELETE CASCADE,
-    relation        TEXT NOT NULL,
-    created_at_ms   INTEGER NOT NULL,
+    src_id TEXT NOT NULL REFERENCES claims(id) ON DELETE CASCADE,
+    dst_id TEXT NOT NULL REFERENCES claims(id) ON DELETE CASCADE,
+    relation TEXT NOT NULL, created_at_ms INTEGER NOT NULL,
     PRIMARY KEY (src_id, dst_id, relation)
 );
 CREATE INDEX IF NOT EXISTS idx_edges_dst ON claim_edges(dst_id, relation);
-
 CREATE TABLE IF NOT EXISTS claim_embeddings (
-    claim_id        TEXT PRIMARY KEY REFERENCES claims(id) ON DELETE CASCADE,
-    model_id        TEXT NOT NULL,
-    dims            INTEGER NOT NULL,
-    scale           REAL NOT NULL,
-    vec_i8          BLOB NOT NULL
+    claim_id TEXT PRIMARY KEY REFERENCES claims(id) ON DELETE CASCADE,
+    model_id TEXT NOT NULL, dims INTEGER NOT NULL, scale REAL NOT NULL, vec_i8 BLOB NOT NULL
 );
-
 CREATE TABLE IF NOT EXISTS audit_log (
-    seq             INTEGER PRIMARY KEY AUTOINCREMENT,
-    batch_id        TEXT NOT NULL,
-    op_kind         TEXT NOT NULL,
-    claim_id        TEXT NOT NULL,
-    actor_role      TEXT NOT NULL,
-    actor_id        TEXT NOT NULL,
-    reason          TEXT NOT NULL,
-    before_rev      INTEGER,
-    after_rev       INTEGER NOT NULL,
-    before_json     TEXT,
-    after_json      TEXT,
-    created_at_ms   INTEGER NOT NULL
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, batch_id TEXT NOT NULL, op_kind TEXT NOT NULL,
+    claim_id TEXT NOT NULL, actor_role TEXT NOT NULL, actor_id TEXT NOT NULL,
+    reason TEXT NOT NULL, before_rev INTEGER, after_rev INTEGER NOT NULL,
+    before_json TEXT, after_json TEXT, created_at_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_batch ON audit_log(batch_id, seq);
 CREATE INDEX IF NOT EXISTS idx_audit_claim ON audit_log(claim_id, seq);
-
 CREATE TABLE IF NOT EXISTS change_log (
-    change_seq      INTEGER PRIMARY KEY AUTOINCREMENT,
-    namespace       TEXT NOT NULL,
-    claim_id        TEXT NOT NULL,
-    uri             TEXT NOT NULL,
-    rev             INTEGER NOT NULL,
-    kind            TEXT NOT NULL,
-    directive_level TEXT NOT NULL,
-    created_at_ms   INTEGER NOT NULL
+    change_seq INTEGER PRIMARY KEY AUTOINCREMENT, namespace TEXT NOT NULL,
+    claim_id TEXT NOT NULL, uri TEXT NOT NULL, rev INTEGER NOT NULL,
+    kind TEXT NOT NULL, directive_level TEXT NOT NULL, created_at_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_change_ns_seq ON change_log(namespace, change_seq);
-
 CREATE TABLE IF NOT EXISTS idempotency_keys (
-    idem_key        TEXT PRIMARY KEY,
-    response_json   TEXT NOT NULL,
-    expires_at_ms   INTEGER NOT NULL
+    idem_key TEXT PRIMARY KEY, response_json TEXT NOT NULL, expires_at_ms INTEGER NOT NULL
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS claims_fts USING fts5(

@@ -353,6 +353,10 @@ pub enum ProposalOp {
         dst_claim_id: String,
         relation: String,
     },
+    AddAlias {
+        claim_id: String,
+        alias_uri: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -556,8 +560,19 @@ pub struct MaintainReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaimSummary {
+    pub id: String,
+    pub uri: String,
+    pub title: String,
+    pub cue: String,
+    pub priority: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimDetail {
     pub claim: Claim,
+    pub aliases: Vec<String>,
+    pub children: Vec<ClaimSummary>,
     pub evidences: Vec<Evidence>,
     pub relations: Vec<(String, String)>,
 }

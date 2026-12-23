@@ -329,12 +329,13 @@ impl ShiyiClient {
         &self,
         namespace: &str,
         project: Option<&str>,
+        uri_prefix: Option<&str>,
         query: &str,
         limit: usize,
     ) -> ClientResult<Vec<Claim>> {
         match &self.backend {
-            Backend::Local(e) => Ok(e.search(namespace, project, query, limit)?),
-            Backend::Remote { .. } => self.rpc("/v1/search", &json!({ "namespace": namespace, "project": project, "query": redact_secrets(query), "limit": limit })).await,
+            Backend::Local(e) => Ok(e.search(namespace, project, uri_prefix, query, limit)?),
+            Backend::Remote { .. } => self.rpc("/v1/search", &json!({ "namespace": namespace, "project": project, "uri_prefix": uri_prefix, "query": redact_secrets(query), "limit": limit })).await,
         }
     }
 

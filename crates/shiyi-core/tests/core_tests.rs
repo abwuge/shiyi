@@ -386,12 +386,42 @@ fn bilingual_fts_explain_and_secret_redaction() {
         })
         .unwrap();
 
-    // Mixed Chinese query finds the claim via CJK bigram tokenization.
+    // Mixed Chinese query finds the claim via CJK bigram tokenization and URI prefix filter.
     let found = engine
-        .search("default", Some("infra"), "反向代理", 5)
+        .search(
+            "default",
+            Some("infra"),
+            Some("shiyi://default/rule/"),
+            "反向代理",
+            5,
+        )
         .unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].uri, "shiyi://default/rule/caddy");
+
+    // Add an alias and verify lookup by alias returns the same claim and alias list.
+    engine
+        .submit_batch(&BatchProposalRequest {
+            namespace: "default".into(),
+            actor_role: ActorRole::User,
+            actor_id: "hxwu".into(),
+            idempotency_key: None,
+            proposals: vec![ProposalInput {
+                op: ProposalOp::AddAlias {
+                    claim_id: found[0].id.clone(),
+                    alias_uri: "core://ops/caddy_alias".into(),
+                },
+                reason: "alias".into(),
+                evidences: vec![],
+                expires_at_ms: None,
+            }],
+        })
+        .unwrap();
+    let by_alias = engine
+        .get_claim("core://ops/caddy_alias", "default")
+        .unwrap();
+    assert_eq!(by_alias.claim.id, found[0].id);
+    assert_eq!(by_alias.aliases, vec!["core://ops/caddy_alias".to_string()]);
 
     // Explain reports matched reasons in-scope and respects project boundary.
     let report = engine

@@ -65,7 +65,10 @@ enum Cmd {
         session: String,
     },
     Search {
+        #[arg(default_value = "")]
         query: String,
+        #[arg(long)]
+        prefix: Option<String>,
         #[arg(long, default_value_t = 10)]
         limit: usize,
     },
@@ -222,10 +225,20 @@ async fn main() {
             };
             print_json(client.resolve_and_pack(session, 0, &ctx, ev).await);
         }
-        Cmd::Search { query, limit } => {
+        Cmd::Search {
+            query,
+            prefix,
+            limit,
+        } => {
             print_json(
                 client
-                    .search(&cli.namespace, cli.project.as_deref(), query, *limit)
+                    .search(
+                        &cli.namespace,
+                        cli.project.as_deref(),
+                        prefix.as_deref(),
+                        query,
+                        *limit,
+                    )
                     .await
                     .expect("search failed"),
             );

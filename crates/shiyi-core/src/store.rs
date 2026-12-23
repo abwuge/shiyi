@@ -12,14 +12,14 @@ use uuid::Uuid;
 
 use crate::{
     retrieve::{
-        CLAIM_SELECT_COLS, current_change_seq, explain_query, fetch_changes_since, resolve_plan,
-        resolve_project_alias, row_to_claim,
+        CLAIM_SELECT_C, CLAIM_SELECT_COLS, current_change_seq, explain_query, fetch_changes_since,
+        resolve_plan, resolve_project_alias, row_to_claim,
     },
     schema::{configure_connection, init_schema},
     text::{build_fts_query, build_fts_text, now_ms, quantize_i8, redact_secrets, sha256_hex},
     types::{
         ActorRole, BatchProposalRequest, BatchProposalResult, ChangesResponse, Claim, ClaimDetail,
-        ClaimDraft, ClaimStatus, ContextPlan, CoreError, CoreExplainReport,
+        ClaimDraft, ClaimStatus, ClaimSummary, ContextPlan, CoreError, CoreExplainReport,
         DEFAULT_UNDO_RETENTION_DAYS, DirectiveLevel, Embedder, Evidence, EvidenceInput,
         MaintainReport, ProposalInput, ProposalOp, ProposalOutcome, ProposalVerdict,
         ResolveContext, ResolveEvent, Result, Scope, SourceKind, UndoBatchResult, UndoConflict,
@@ -139,13 +139,17 @@ impl MemoryEngine {
         &self,
         namespace: &str,
         project: Option<&str>,
+        uri_prefix: Option<&str>,
         query: &str,
         limit: usize,
     ) -> Result<Vec<Claim>> {
         self.with_reader(|conn| {
             let capped = limit.clamp(1, 100) as i64;
-            let resolved_proj = match project {
-                Some(p) => {
+            let prefix_like = uri_prefix
+                .filter(|p| !p.is_empty())
+                .map(|p| format!("{p}%"));
+            let resolved_proj = project
+                .map(|p| {
                     resolve_project_alias(
                         conn,
                         &Scope {
@@ -153,24 +157,22 @@ impl MemoryEngine {
                             project: Some(p.to_string()),
                             ..Scope::default()
                         },
-                    )?
-                    .project
-                }
-                None => None,
-            };
+                    )
+                })
+                .transpose()?
+                .and_then(|s| s.project);
             if let Some(fts) = build_fts_query(query, 12) {
-                let sql = "SELECT c.id, c.uri, c.scope_json, c.kind, c.status, c.source_kind,
-                            c.directive_level, c.title, c.cue, c.body, c.conditions_json,
-                            c.logical_key, c.priority, c.valid_from_ms, c.valid_until_ms,
-                            c.rev, c.created_at_ms, c.updated_at_ms, c.created_by, c.updated_by
-                     FROM claims_fts JOIN claims c ON c.rowid = claims_fts.rowid
+                let sql = format!(
+                    "SELECT {CLAIM_SELECT_C} FROM claims_fts JOIN claims c ON c.rowid = claims_fts.rowid
                      WHERE claims_fts MATCH ?1 AND c.namespace = ?2 AND c.status = 'active'
                        AND (?3 IS NULL OR c.scope_project IS NULL OR c.scope_project = ?3)
-                     ORDER BY bm25(claims_fts) ASC LIMIT ?4";
-                let mut stmt = conn.prepare_cached(sql)?;
+                       AND (?4 IS NULL OR c.uri LIKE ?4)
+                     ORDER BY bm25(claims_fts) ASC LIMIT ?5"
+                );
+                let mut stmt = conn.prepare_cached(&sql)?;
                 return Ok(stmt
                     .query_map(
-                        params![&fts, namespace, resolved_proj.as_deref(), capped],
+                        params![&fts, namespace, resolved_proj.as_deref(), prefix_like.as_deref(), capped],
                         row_to_claim,
                     )?
                     .collect::<rusqlite::Result<Vec<_>>>()?);
@@ -179,12 +181,18 @@ impl MemoryEngine {
                 "SELECT {CLAIM_SELECT_COLS} FROM claims
                  WHERE namespace = ?1 AND status = 'active'
                    AND (?2 IS NULL OR scope_project IS NULL OR scope_project = ?2)
-                 ORDER BY updated_at_ms DESC LIMIT ?3"
+                   AND (?3 IS NULL OR uri LIKE ?3)
+                 ORDER BY priority ASC, updated_at_ms DESC LIMIT ?4"
             );
             let mut stmt = conn.prepare_cached(&sql)?;
             Ok(stmt
                 .query_map(
-                    params![namespace, resolved_proj.as_deref(), capped],
+                    params![
+                        namespace,
+                        resolved_proj.as_deref(),
+                        prefix_like.as_deref(),
+                        capped
+                    ],
                     row_to_claim,
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?)
@@ -195,38 +203,57 @@ impl MemoryEngine {
         self.with_reader(|conn| {
             let claim = load_claim_by_id_or_uri(conn, id_or_uri, namespace)?
                 .ok_or_else(|| CoreError::NotFound(id_or_uri.to_string()))?;
+            let aliases = conn
+                .prepare_cached(
+                    "SELECT alias_uri FROM claim_aliases WHERE claim_id = ?1 ORDER BY alias_uri",
+                )?
+                .query_map(params![&claim.id], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let child_prefix = format!("{}/%", claim.uri.trim_end_matches('/'));
+            let children = conn
+                .prepare_cached(
+                    "SELECT id, uri, title, cue, priority FROM claims
+                     WHERE namespace = ?1 AND status = 'active' AND uri LIKE ?2
+                     ORDER BY priority ASC, uri ASC LIMIT 50",
+                )?
+                .query_map(params![&claim.scope.namespace, &child_prefix], |r| {
+                    Ok(ClaimSummary {
+                        id: r.get(0)?,
+                        uri: r.get(1)?,
+                        title: r.get(2)?,
+                        cue: r.get(3)?,
+                        priority: r.get(4)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             let mut ev_stmt = conn.prepare_cached(
-                "SELECT id, namespace, claim_id, source_kind, origin_id, derived_from_id,
-                        summary, observed_at_ms, created_by
+                "SELECT id, namespace, claim_id, source_kind, origin_id, derived_from_id, summary, observed_at_ms, created_by
                  FROM evidences WHERE claim_id = ?1 ORDER BY observed_at_ms DESC",
             )?;
             let evidences = ev_stmt
                 .query_map(params![&claim.id], |r| {
                     Ok(Evidence {
-                        id: r.get(0)?,
-                        namespace: r.get(1)?,
-                        claim_id: r.get(2)?,
+                        id: r.get(0)?, namespace: r.get(1)?, claim_id: r.get(2)?,
                         source_kind: SourceKind::parse(&r.get::<_, String>(3)?),
-                        origin_id: r.get(4)?,
-                        derived_from_id: r.get(5)?,
-                        summary: r.get(6)?,
-                        observed_at_ms: r.get(7)?,
-                        created_by: r.get(8)?,
+                        origin_id: r.get(4)?, derived_from_id: r.get(5)?,
+                        summary: r.get(6)?, observed_at_ms: r.get(7)?, created_by: r.get(8)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut rel_stmt = conn.prepare_cached(
-                "SELECT relation, dst_id FROM claim_edges WHERE src_id = ?1
-                 UNION ALL
-                 SELECT ('incoming:' || relation), src_id FROM claim_edges WHERE dst_id = ?1",
-            )?;
-            let relations = rel_stmt
+            let relations = conn
+                .prepare_cached(
+                    "SELECT relation, dst_id FROM claim_edges WHERE src_id = ?1
+                     UNION ALL
+                     SELECT ('incoming:' || relation), src_id FROM claim_edges WHERE dst_id = ?1",
+                )?
                 .query_map(params![&claim.id], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(ClaimDetail {
                 claim,
+                aliases,
+                children,
                 evidences,
                 relations,
             })
@@ -956,6 +983,29 @@ fn apply_proposal(
                 "linked".into(),
                 Some(src_claim_id.clone()),
                 None,
+            )
+        }
+        ProposalOp::AddAlias {
+            claim_id,
+            alias_uri,
+        } => {
+            let Some(c) = load_claim_by_id(tx, claim_id)? else {
+                return finish(
+                    ProposalVerdict::Rejected,
+                    "claim not found".into(),
+                    None,
+                    None,
+                );
+            };
+            tx.execute(
+                "INSERT OR REPLACE INTO claim_aliases(namespace, alias_uri, claim_id) VALUES (?1, ?2, ?3)",
+                params![&c.scope.namespace, alias_uri.trim(), &c.id],
+            )?;
+            finish(
+                ProposalVerdict::Accepted,
+                "aliased".into(),
+                Some(c.id),
+                Some(c.rev),
             )
         }
     }
