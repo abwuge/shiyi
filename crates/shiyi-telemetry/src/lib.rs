@@ -24,7 +24,7 @@ pub struct InvocationRecord {
     pub error_message: Option<String>,
     pub latency_ms: u64,
     pub result_count: usize,
-    pub returned_uris: Vec<String>,
+    pub returned_keys: Vec<String>,
     pub meta: Value,
 }
 
@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS invocation_logs (
     namespace TEXT NOT NULL, project TEXT, agent TEXT, event_kind TEXT,
     tool_name TEXT, query_text TEXT, status_code INTEGER NOT NULL, ok INTEGER NOT NULL,
     error_message TEXT, latency_ms INTEGER NOT NULL, result_count INTEGER NOT NULL DEFAULT 0,
-    returned_uris TEXT NOT NULL DEFAULT '[]', meta_json TEXT NOT NULL DEFAULT '{}'
+    returned_keys TEXT NOT NULL DEFAULT '[]', meta_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_inv_ts ON invocation_logs(ts_ms DESC);
 CREATE INDEX IF NOT EXISTS idx_inv_op_ts ON invocation_logs(operation, ts_ms DESC);
@@ -79,15 +79,15 @@ fn opt_insert(map: &mut Map<String, Value>, k: &str, v: Option<String>) {
 }
 
 pub fn summarize_resolve_plan(plan: &ContextPlan) -> (usize, Vec<String>, Value) {
-    let (mut uris, mut items) = (Vec::new(), Vec::new());
+    let (mut keys, mut items) = (Vec::new(), Vec::new());
     for (bucket, list) in [
         ("required", &plan.required),
         ("suggestion", &plan.suggestions),
     ] {
         for item in list {
-            uris.push(item.uri.clone());
+            keys.push(item.key.clone());
             items.push(json!({
-                "uri": item.uri, "bucket": bucket,
+                "key": item.key, "bucket": bucket,
                 "score": (item.score * 1000.0).round() / 1000.0,
                 "reasons": item.reasons,
             }));
@@ -97,7 +97,7 @@ pub fn summarize_resolve_plan(plan: &ContextPlan) -> (usize, Vec<String>, Value)
         "event_id": plan.event_id, "required_count": plan.required.len(),
         "suggestion_count": plan.suggestions.len(), "action_count": plan.actions.len(), "items": items,
     });
-    (uris.len(), uris, meta)
+    (keys.len(), keys, meta)
 }
 
 impl InvocationLogger {
@@ -121,7 +121,7 @@ impl InvocationLogger {
     }
 
     pub fn record(&self, rec: InvocationRecord) {
-        let uris = serde_json::to_string(&rec.returned_uris).unwrap_or_else(|_| "[]".into());
+        let keys = serde_json::to_string(&rec.returned_keys).unwrap_or_else(|_| "[]".into());
         let meta = if rec.meta.is_null() {
             "{}".into()
         } else {
@@ -132,7 +132,7 @@ impl InvocationLogger {
             "INSERT INTO invocation_logs (
                 ts_ms, transport, operation, caller_id, namespace, project, agent, event_kind,
                 tool_name, query_text, status_code, ok, error_message, latency_ms, result_count,
-                returned_uris, meta_json
+                returned_keys, meta_json
              ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
             params![
                 now_ms(),
@@ -150,7 +150,7 @@ impl InvocationLogger {
                 clean_opt(rec.error_message.as_deref()),
                 rec.latency_ms as i64,
                 rec.result_count as i64,
-                uris,
+                keys,
                 meta,
             ],
         ) {
@@ -186,7 +186,7 @@ impl InvocationLogger {
             .prepare_cached(
                 "SELECT id, ts_ms, transport, operation, caller_id, namespace, project, agent,
                         event_kind, tool_name, query_text, status_code, ok, error_message,
-                        latency_ms, result_count, returned_uris, meta_json
+                        latency_ms, result_count, returned_keys, meta_json
                  FROM invocation_logs
                  WHERE (?1 IS NULL OR ts_ms >= ?1) AND (?2 IS NULL OR operation = ?2)
                    AND (?3 IS NULL OR transport = ?3) AND (?4 IS NULL OR project = ?4)
@@ -233,7 +233,7 @@ impl InvocationLogger {
                     json!(r.get::<_, i64>(15)?.max(0) as usize),
                 );
                 m.insert(
-                    "returned_uris".into(),
+                    "returned_keys".into(),
                     serde_json::from_str(&r.get::<_, String>(16)?).unwrap_or_else(|_| json!([])),
                 );
                 m.insert(
@@ -255,7 +255,7 @@ impl InvocationLogger {
         let mut stmt = conn
             .prepare_cached(
                 "SELECT ts_ms, transport, operation, caller_id, event_kind, query_text,
-                        status_code, ok, error_message, latency_ms, result_count, returned_uris
+                        status_code, ok, error_message, latency_ms, result_count, returned_keys
                  FROM invocation_logs WHERE ts_ms >= ?1 ORDER BY ts_ms DESC, id DESC",
             )
             .map_err(|e| e.to_string())?;
@@ -276,7 +276,7 @@ impl InvocationLogger {
             let get_u64 =
                 |i| Ok::<_, String>(r.get::<_, i64>(i).map_err(|e| e.to_string())?.max(0) as u64);
             let ts_ms: i64 = r.get(0).map_err(|e| e.to_string())?;
-            let (transport, op, caller_id, uris_raw) =
+            let (transport, op, caller_id, keys_raw) =
                 (get_str(1)?, get_str(2)?, get_str(3)?, get_str(11)?);
             let (event_kind, query_text, err_msg) = (get_opt(4)?, get_opt(5)?, get_opt(8)?);
             let (status_code, ok, lat, res_cnt) = (
@@ -324,9 +324,9 @@ impl InvocationLogger {
                     ev[3] += lat;
                 }
             }
-            if let Ok(uris) = serde_json::from_str::<Vec<String>>(&uris_raw) {
-                for uri in uris {
-                    let c = claim_acc.entry(uri).or_default();
+            if let Ok(keys) = serde_json::from_str::<Vec<String>>(&keys_raw) {
+                for key in keys {
+                    let c = claim_acc.entry(key).or_default();
                     c[0] += 1;
                     c[1] += u64::from(is_res);
                     c[2] += u64::from(is_search);
@@ -361,8 +361,8 @@ impl InvocationLogger {
                 "event_kind": k, "count": c, "zero_results": z,
                 "avg_results": round2(r, c), "avg_latency_ms": round2(l, c),
             })).collect::<Vec<_>>(),
-            "top_returned_claims": claims.into_iter().map(|(u, [t, r, s, g])| json!({
-                "uri": u, "total_hits": t, "resolve_hits": r, "search_hits": s, "get_hits": g,
+            "top_returned_claims": claims.into_iter().map(|(k, [t, r, s, g])| json!({
+                "key": k, "total_hits": t, "resolve_hits": r, "search_hits": s, "get_hits": g,
             })).collect::<Vec<_>>(),
             "recent_errors": recent_errors,
         }))

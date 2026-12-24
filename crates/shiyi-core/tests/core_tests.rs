@@ -5,7 +5,7 @@ use shiyi_core::{
 };
 
 fn mk_draft(
-    uri: Option<&str>,
+    key: Option<&str>,
     project: Option<&str>,
     kind: ClaimKind,
     source_kind: SourceKind,
@@ -13,7 +13,7 @@ fn mk_draft(
     cue: &str,
 ) -> ClaimDraft {
     ClaimDraft {
-        uri: uri.map(str::to_string),
+        key: key.map(str::to_string),
         scope: Scope {
             project: project.map(str::to_string),
             ..Scope::default()
@@ -25,7 +25,6 @@ fn mk_draft(
         cue: cue.into(),
         body: String::new(),
         conditions: Conditions::default(),
-        logical_key: None,
         priority: 50,
         valid_from_ms: None,
         valid_until_ms: None,
@@ -57,7 +56,7 @@ fn governance_prevents_untrusted_and_organizer_escalation() {
 
     // Untrusted repo cannot write into global scope or set mandatory_block.
     let mut bad = mk_draft(
-        Some("shiyi://default/rule/bad"),
+        Some("rule/bad"),
         None,
         ClaimKind::Rule,
         SourceKind::UntrustedRepo,
@@ -79,7 +78,7 @@ fn governance_prevents_untrusted_and_organizer_escalation() {
 
     // User creates an explicit mandatory tool-block rule.
     let mut rule = mk_draft(
-        Some("shiyi://default/rule/no-force-push"),
+        Some("git/no-force-push"),
         Some("shiyi"),
         ClaimKind::Rule,
         SourceKind::UserExplicit,
@@ -94,7 +93,6 @@ fn governance_prevents_untrusted_and_organizer_escalation() {
         keywords: vec!["--force".into()],
         ..Conditions::default()
     };
-    rule.logical_key = Some("git.force_push".into());
     rule.priority = 1;
     let mut user_req = mk_batch(
         ActorRole::User,
@@ -133,16 +131,15 @@ fn governance_prevents_untrusted_and_organizer_escalation() {
         .unwrap();
     assert_eq!(org_res.outcomes[0].verdict, ProposalVerdict::Rejected);
 
-    // Autonomous extract with same logical_key cannot overwrite UserExplicit rule; marked conflicted/deferred.
-    let mut auto = mk_draft(
-        None,
+    // Autonomous extract with same key cannot overwrite UserExplicit rule; marked conflicted/deferred.
+    let auto = mk_draft(
+        Some("git/no-force-push"),
         Some("shiyi"),
         ClaimKind::Rule,
         SourceKind::AutonomousExtract,
         "Force push allowed",
         "Force push after rebase",
     );
-    auto.logical_key = Some("git.force_push".into());
     let auto_res = engine
         .submit_batch(&mk_batch(
             ActorRole::Extractor,
@@ -209,7 +206,7 @@ fn undo_batch_protects_subsequent_edits_and_purge_clears_history() {
                 mk_prop(
                     ProposalOp::Create {
                         draft: mk_draft(
-                            Some("shiyi://default/fact/a"),
+                            Some("fact/a"),
                             None,
                             ClaimKind::Fact,
                             SourceKind::AutonomousExtract,
@@ -222,7 +219,7 @@ fn undo_batch_protects_subsequent_edits_and_purge_clears_history() {
                 mk_prop(
                     ProposalOp::Create {
                         draft: mk_draft(
-                            Some("shiyi://default/fact/b"),
+                            Some("fact/b"),
                             None,
                             ClaimKind::Fact,
                             SourceKind::AutonomousExtract,
@@ -308,7 +305,7 @@ fn bilingual_fts_explain_and_secret_redaction() {
             proposals: vec![ProposalInput {
                 op: ProposalOp::Create {
                     draft: ClaimDraft {
-                        uri: Some("shiyi://default/rule/caddy".into()),
+                        key: Some("ops/caddy".into()),
                         scope: Scope {
                             namespace: "default".into(),
                             project: Some("infra".into()),
@@ -322,7 +319,6 @@ fn bilingual_fts_explain_and_secret_redaction() {
                             .into(),
                         body: "Keep host ports 80/443 on Caddy only.".into(),
                         conditions: Conditions::default(),
-                        logical_key: None,
                         priority: 10,
                         valid_from_ms: None,
                         valid_until_ms: None,
@@ -335,42 +331,16 @@ fn bilingual_fts_explain_and_secret_redaction() {
         })
         .unwrap();
 
-    // Mixed Chinese query finds the claim via CJK bigram tokenization and URI prefix filter.
+    // Mixed Chinese query finds the claim via CJK bigram tokenization and key prefix filter.
     let found = engine
-        .search(
-            "default",
-            Some("infra"),
-            Some("shiyi://default/rule/"),
-            "反向代理",
-            5,
-        )
+        .search("default", Some("infra"), Some("ops/"), "反向代理", 5)
         .unwrap();
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].uri, "shiyi://default/rule/caddy");
+    assert_eq!(found[0].key, "ops/caddy");
 
-    // Add an alias and verify lookup by alias returns the same claim and alias list.
-    engine
-        .submit_batch(&BatchProposalRequest {
-            namespace: "default".into(),
-            actor_role: ActorRole::User,
-            actor_id: "hxwu".into(),
-            idempotency_key: None,
-            proposals: vec![ProposalInput {
-                op: ProposalOp::AddAlias {
-                    claim_id: found[0].id.clone(),
-                    alias_uri: "core://ops/caddy_alias".into(),
-                },
-                reason: "alias".into(),
-                evidences: vec![],
-                expires_at_ms: None,
-            }],
-        })
-        .unwrap();
-    let by_alias = engine
-        .get_claim("core://ops/caddy_alias", "default")
-        .unwrap();
-    assert_eq!(by_alias.claim.id, found[0].id);
-    assert_eq!(by_alias.aliases, vec!["core://ops/caddy_alias".to_string()]);
+    // Lookup by key returns the same claim.
+    let by_key = engine.get_claim("ops/caddy", "default").unwrap();
+    assert_eq!(by_key.claim.id, found[0].id);
 
     // Explain reports matched reasons in-scope and respects project boundary.
     let report = engine
@@ -446,7 +416,7 @@ fn hybrid_semantic_recall_backfill_and_google_key_redaction() {
             proposals: vec![ProposalInput {
                 op: ProposalOp::Create {
                     draft: ClaimDraft {
-                        uri: Some("core://ops/caddy_timeout".into()),
+                        key: Some("ops/caddy-timeout".into()),
                         scope: Scope::default(),
                         kind: ClaimKind::Troubleshooting,
                         source_kind: SourceKind::AuthorizedMaintainer,
@@ -455,7 +425,6 @@ fn hybrid_semantic_recall_backfill_and_google_key_redaction() {
                         cue: "Inspect upstream health and Caddy reverse proxy logs.".into(),
                         body: "Check container networking on amd-2.".into(),
                         conditions: Conditions::default(),
-                        logical_key: None,
                         priority: 20,
                         valid_from_ms: None,
                         valid_until_ms: None,
@@ -478,7 +447,7 @@ fn hybrid_semantic_recall_backfill_and_google_key_redaction() {
     // Cross-lingual Chinese query with zero lexical overlap still recalls the English claim.
     let found = engine.search("default", None, None, "网关超时", 5).unwrap();
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].uri, "core://ops/caddy_timeout");
+    assert_eq!(found[0].key, "ops/caddy-timeout");
 
     let plan = engine
         .resolve(
@@ -499,7 +468,7 @@ fn hybrid_semantic_recall_backfill_and_google_key_redaction() {
     assert!(
         plan.suggestions
             .iter()
-            .any(|item| item.uri == "core://ops/caddy_timeout")
+            .any(|item| item.key == "ops/caddy-timeout")
     );
 
     // ToolCall events must not invoke the embedder.
@@ -539,7 +508,7 @@ fn resolve_suppresses_body_only_cjk_noise_and_non_diagnostic_tool_results() {
                 ProposalInput {
                     op: ProposalOp::Create {
                         draft: ClaimDraft {
-                            uri: Some("core://skills/cann/codecheck".into()),
+                            key: Some("skills/cann-codecheck".into()),
                             scope: Scope::default(),
                             kind: ClaimKind::Rule,
                             source_kind: SourceKind::AuthorizedMaintainer,
@@ -548,7 +517,6 @@ fn resolve_suppresses_body_only_cjk_noise_and_non_diagnostic_tool_results() {
                             cue: "Guard divisors locally when splitting CANN functions.".into(),
                             body: "我读取原始报告和日志，检查调用链保证。".into(),
                             conditions: Conditions::default(),
-                            logical_key: None,
                             priority: 20,
                             valid_from_ms: None,
                             valid_until_ms: None,
@@ -561,7 +529,7 @@ fn resolve_suppresses_body_only_cjk_noise_and_non_diagnostic_tool_results() {
                 ProposalInput {
                     op: ProposalOp::Create {
                         draft: ClaimDraft {
-                            uri: Some("core://projects/shiyi".into()),
+                            key: Some("shiyi/conventions".into()),
                             scope: Scope {
                                 namespace: "default".into(),
                                 project: Some("shiyi".into()),
@@ -577,7 +545,6 @@ fn resolve_suppresses_body_only_cjk_noise_and_non_diagnostic_tool_results() {
                                 keywords: vec!["shiyi".into()],
                                 ..Conditions::default()
                             },
-                            logical_key: None,
                             priority: 15,
                             valid_from_ms: None,
                             valid_until_ms: None,
@@ -622,14 +589,14 @@ fn resolve_suppresses_body_only_cjk_noise_and_non_diagnostic_tool_results() {
             .required
             .iter()
             .chain(user_plan.suggestions.iter())
-            .any(|i| i.uri == "core://projects/shiyi")
+            .any(|i| i.key == "shiyi/conventions")
     );
     assert!(
         !user_plan
             .required
             .iter()
             .chain(user_plan.suggestions.iter())
-            .any(|i| i.uri == "core://skills/cann/codecheck")
+            .any(|i| i.key == "skills/cann-codecheck")
     );
 
     // ToolResult errors must not inject generic keyword rules or non-troubleshooting claims.

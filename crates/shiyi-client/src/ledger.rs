@@ -29,7 +29,7 @@ pub struct DeliveryRecord {
     pub session_id: String,
     pub compaction_epoch: u32,
     pub claim_id: String,
-    pub uri: String,
+    pub key: String,
     pub rev: u64,
     pub status: DeliveryStatus,
     pub reason: String,
@@ -141,7 +141,7 @@ impl ClientLedgerState {
                 session_id: session_id.to_string(),
                 compaction_epoch,
                 claim_id: item.claim_id.clone(),
-                uri: item.uri.clone(),
+                key: item.key.clone(),
                 rev: item.rev,
                 status,
                 reason,
@@ -166,7 +166,7 @@ impl ClientLedgerState {
             let line = format!(
                 "- [{} | {}] {}: {}",
                 item.kind.as_str(),
-                item.uri,
+                item.key,
                 item.title,
                 item.cue
             );

@@ -22,7 +22,7 @@ impl OfflineOutbox {
 
     pub fn is_offline_safe(req: &BatchProposalRequest) -> bool {
         !req.proposals.is_empty()
-            && req.proposals.iter().all(|p| matches!(&p.op, ProposalOp::Create { draft } if draft.source_kind == SourceKind::AutonomousExtract && draft.logical_key.is_none()))
+            && req.proposals.iter().all(|p| matches!(&p.op, ProposalOp::Create { draft } if draft.source_kind == SourceKind::AutonomousExtract && draft.key.is_none()))
     }
 
     pub fn enqueue(&mut self, req: BatchProposalRequest) -> bool {

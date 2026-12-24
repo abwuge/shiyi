@@ -23,7 +23,7 @@ use crate::{
     },
     types::{
         ActorRole, BatchProposalRequest, BatchProposalResult, ChangesResponse, Claim, ClaimDetail,
-        ClaimDraft, ClaimStatus, ClaimSummary, ContextPlan, CoreError, CoreExplainReport,
+        ClaimDraft, ClaimStatus, ContextPlan, CoreError, CoreExplainReport,
         DEFAULT_UNDO_RETENTION_DAYS, DirectiveLevel, Embedder, EventKind, Evidence, EvidenceInput,
         MaintainReport, ProposalInput, ProposalOp, ProposalOutcome, ProposalVerdict,
         ResolveContext, ResolveEvent, Result, SourceKind, UndoBatchResult, UndoConflict,
@@ -152,7 +152,7 @@ impl MemoryEngine {
         &self,
         namespace: &str,
         project: Option<&str>,
-        uri_prefix: Option<&str>,
+        key_prefix: Option<&str>,
         query: &str,
         limit: usize,
     ) -> Result<Vec<Claim>> {
@@ -169,7 +169,7 @@ impl MemoryEngine {
         self.with_reader(|conn| {
             let cap = limit.clamp(1, 100);
             let fetch_cap = (cap * 2).max(20) as i64;
-            let prefix_like = uri_prefix
+            let prefix_like = key_prefix
                 .filter(|p| !p.is_empty())
                 .map(|p| format!("{p}%"));
             let resolved_proj = resolve_project_name(conn, namespace, project);
@@ -178,7 +178,7 @@ impl MemoryEngine {
                     "SELECT {CLAIM_SELECT_COLS} FROM claims
                      WHERE namespace = ?1 AND status = 'active'
                        AND (?2 IS NULL OR scope_project IS NULL OR scope_project = ?2)
-                       AND (?3 IS NULL OR uri LIKE ?3)
+                       AND (?3 IS NULL OR key LIKE ?3)
                      ORDER BY priority ASC, updated_at_ms DESC LIMIT ?4"
                 );
                 return query_claims(
@@ -200,7 +200,7 @@ impl MemoryEngine {
                     "SELECT {CLAIM_SELECT_C} FROM claims_fts JOIN claims c ON c.rowid = claims_fts.rowid
                      WHERE claims_fts MATCH ?1 AND c.namespace = ?2 AND c.status = 'active'
                        AND (?3 IS NULL OR c.scope_project IS NULL OR c.scope_project = ?3)
-                       AND (?4 IS NULL OR c.uri LIKE ?4)
+                       AND (?4 IS NULL OR c.key LIKE ?4)
                      ORDER BY bm25(claims_fts) ASC LIMIT ?5"
                 );
                 let rows = query_claims(
@@ -318,33 +318,10 @@ impl MemoryEngine {
         Ok(total)
     }
 
-    pub fn get_claim(&self, id_or_uri: &str, namespace: &str) -> Result<ClaimDetail> {
+    pub fn get_claim(&self, id_or_key: &str, namespace: &str) -> Result<ClaimDetail> {
         self.with_reader(|conn| {
-            let claim = load_claim_by_id_or_uri(conn, id_or_uri, namespace)?
-                .ok_or_else(|| CoreError::NotFound(id_or_uri.to_string()))?;
-            let aliases = conn
-                .prepare_cached(
-                    "SELECT alias_uri FROM claim_aliases WHERE claim_id = ?1 ORDER BY alias_uri",
-                )?
-                .query_map(params![&claim.id], |r| r.get(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let child_prefix = format!("{}/%", claim.uri.trim_end_matches('/'));
-            let children = conn
-                .prepare_cached(
-                    "SELECT id, uri, title, cue, priority FROM claims
-                     WHERE namespace = ?1 AND status = 'active' AND uri LIKE ?2
-                     ORDER BY priority ASC, uri ASC LIMIT 50",
-                )?
-                .query_map(params![&claim.scope.namespace, &child_prefix], |r| {
-                    Ok(ClaimSummary {
-                        id: r.get(0)?,
-                        uri: r.get(1)?,
-                        title: r.get(2)?,
-                        cue: r.get(3)?,
-                        priority: r.get(4)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let claim = load_claim_by_id_or_key(conn, id_or_key, namespace)?
+                .ok_or_else(|| CoreError::NotFound(id_or_key.to_string()))?;
             let evidences = conn
                 .prepare_cached(
                     "SELECT id, namespace, claim_id, source_kind, origin_id, derived_from_id, summary, observed_at_ms, created_by
@@ -362,8 +339,6 @@ impl MemoryEngine {
             let relations = load_claim_relations(conn, &claim.id)?;
             Ok(ClaimDetail {
                 claim,
-                aliases,
-                children,
                 evidences,
                 relations,
             })
@@ -615,33 +590,24 @@ fn load_claim_by_id(conn: &Connection, id: &str) -> Result<Option<Claim>> {
     }
 }
 
-fn load_claim_by_id_or_uri(
+fn load_claim_by_id_or_key(
     conn: &Connection,
-    id_or_uri: &str,
+    id_or_key: &str,
     namespace: &str,
 ) -> Result<Option<Claim>> {
-    if let Some(c) = load_claim_by_id(conn, id_or_uri)? {
+    if let Some(c) = load_claim_by_id(conn, id_or_key)? {
         return Ok(Some(c));
     }
     let sql = format!(
-        "SELECT {CLAIM_SELECT_COLS} FROM claims WHERE namespace = ?1 AND uri = ?2
+        "SELECT {CLAIM_SELECT_COLS} FROM claims WHERE namespace = ?1 AND key = ?2
          ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, rev DESC LIMIT 1"
     );
     match conn
         .prepare_cached(&sql)?
-        .query_row(params![namespace, id_or_uri], row_to_claim)
+        .query_row(params![namespace, id_or_key], row_to_claim)
     {
         Ok(c) => Ok(Some(c)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => conn
-            .query_row(
-                "SELECT claim_id FROM claim_aliases WHERE namespace = ?1 AND alias_uri = ?2",
-                params![namespace, id_or_uri],
-                |r| r.get::<_, String>(0),
-            )
-            .ok()
-            .map(|cid| load_claim_by_id(conn, &cid))
-            .transpose()
-            .map(Option::flatten),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
@@ -693,11 +659,9 @@ fn apply_status_transition(
         next.cue.clear();
         next.body.clear();
         next.conditions = Default::default();
-        next.logical_key = None;
         upsert_claim_row(tx, &next)?;
         for sql in [
             "DELETE FROM evidences WHERE claim_id = ?1",
-            "DELETE FROM claim_aliases WHERE claim_id = ?1",
             "DELETE FROM claim_embeddings WHERE claim_id = ?1",
             "DELETE FROM claim_edges WHERE src_id = ?1 OR dst_id = ?1",
             "UPDATE audit_log SET before_json = NULL, after_json = NULL WHERE claim_id = ?1",
@@ -998,19 +962,6 @@ fn apply_proposal(
                 None,
             )
         }
-        ProposalOp::AddAlias {
-            claim_id,
-            alias_uri,
-        } => {
-            let Some(c) = load_claim_by_id(tx, claim_id)? else {
-                return reject("claim not found", None);
-            };
-            tx.execute(
-                "INSERT OR REPLACE INTO claim_aliases(namespace, alias_uri, claim_id) VALUES (?1, ?2, ?3)",
-                params![&c.scope.namespace, alias_uri.trim(), &c.id],
-            )?;
-            accept("aliased".into(), &c)
-        }
     }
 }
 
@@ -1032,6 +983,24 @@ fn add_edge(tx: &Connection, src: &str, dst: &str, rel: &str, now: i64) -> Resul
     Ok(())
 }
 
+fn slugify_title(title: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            dash = false;
+        } else if !out.is_empty() && !dash {
+            out.push('-');
+            dash = true;
+        }
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
 fn build_claim_from_draft(
     tx: &Connection,
     namespace: &str,
@@ -1045,14 +1014,19 @@ fn build_claim_from_draft(
         scope.namespace = namespace.to_string();
     }
     scope = resolve_project_alias(tx, &scope)?;
-    let uri = draft
-        .uri
-        .clone()
-        .filter(|u| !u.trim().is_empty())
-        .unwrap_or_else(|| format!("shiyi://{}/{}/{}", scope.namespace, draft.kind.as_str(), id));
+    let key = draft
+        .key
+        .as_deref()
+        .map(|k| k.trim().trim_matches('/').to_string())
+        .filter(|k| !k.is_empty())
+        .unwrap_or_else(|| {
+            let slug = slugify_title(&draft.title);
+            let suffix = if slug.is_empty() { &id[..8] } else { &slug };
+            format!("{}/{suffix}", draft.kind.as_str())
+        });
     Ok(Claim {
         id,
-        uri,
+        key,
         scope,
         kind: draft.kind,
         status: ClaimStatus::Active,
@@ -1062,7 +1036,6 @@ fn build_claim_from_draft(
         cue: redact_secrets(draft.cue.trim()),
         body: redact_secrets(&draft.body),
         conditions: draft.conditions.clone(),
-        logical_key: draft.logical_key.clone(),
         priority: draft.priority,
         valid_from_ms: draft.valid_from_ms,
         valid_until_ms: draft.valid_until_ms,
@@ -1086,27 +1059,19 @@ fn compute_content_hash(c: &Claim) -> String {
 }
 
 fn find_active_conflict(tx: &Connection, claim: &Claim) -> Result<Option<Claim>> {
-    if let Some(lkey) = &claim.logical_key {
-        let sql = format!(
-            "SELECT {CLAIM_SELECT_COLS} FROM claims
-             WHERE namespace = ?1 AND status = 'active' AND logical_key = ?2
-               AND COALESCE(scope_project, '') = COALESCE(?3, '') LIMIT 1"
-        );
-        if let Ok(existing) = tx.prepare_cached(&sql)?.query_row(
-            params![&claim.scope.namespace, lkey, claim.scope.project.as_deref()],
-            row_to_claim,
-        ) {
-            return Ok(Some(existing));
-        }
-    }
     let sql = format!(
         "SELECT {CLAIM_SELECT_COLS} FROM claims
-         WHERE namespace = ?1 AND uri = ?2 AND status = 'active' LIMIT 1"
+         WHERE namespace = ?1 AND key = ?2 AND status = 'active'
+           AND COALESCE(scope_project, '') = COALESCE(?3, '') LIMIT 1"
     );
-    match tx
-        .prepare_cached(&sql)?
-        .query_row(params![&claim.scope.namespace, &claim.uri], row_to_claim)
-    {
+    match tx.prepare_cached(&sql)?.query_row(
+        params![
+            &claim.scope.namespace,
+            &claim.key,
+            claim.scope.project.as_deref()
+        ],
+        row_to_claim,
+    ) {
         Ok(existing) => Ok(Some(existing)),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(e) => Err(e.into()),
@@ -1124,13 +1089,13 @@ fn upsert_claim_row(tx: &Connection, c: &Claim) -> Result<()> {
     };
     tx.execute(
         "INSERT INTO claims(
-            id, namespace, uri, scope_json, scope_user, scope_project, scope_workspace,
+            id, namespace, key, scope_json, scope_user, scope_project, scope_workspace,
             scope_agent, scope_task, kind, status, source_kind, directive_level,
-            title, cue, body, conditions_json, always_boot, logical_key, content_hash,
+            title, cue, body, conditions_json, always_boot, content_hash,
             priority, valid_from_ms, valid_until_ms, rev, created_at_ms, updated_at_ms,
             created_by, updated_by, fts_text
         ) VALUES (
-            ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29
+            ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28
         ) ON CONFLICT(id) DO UPDATE SET
             scope_json=excluded.scope_json, scope_user=excluded.scope_user,
             scope_project=excluded.scope_project, scope_workspace=excluded.scope_workspace,
@@ -1138,18 +1103,18 @@ fn upsert_claim_row(tx: &Connection, c: &Claim) -> Result<()> {
             status=excluded.status, directive_level=excluded.directive_level,
             title=excluded.title, cue=excluded.cue, body=excluded.body,
             conditions_json=excluded.conditions_json, always_boot=excluded.always_boot,
-            logical_key=excluded.logical_key, content_hash=excluded.content_hash,
+            content_hash=excluded.content_hash,
             priority=excluded.priority, valid_from_ms=excluded.valid_from_ms,
             valid_until_ms=excluded.valid_until_ms, rev=excluded.rev,
             updated_at_ms=excluded.updated_at_ms, updated_by=excluded.updated_by,
             fts_text=excluded.fts_text",
         params![
-            &c.id, &c.scope.namespace, &c.uri, &scope_json,
+            &c.id, &c.scope.namespace, &c.key, &scope_json,
             c.scope.user.as_deref(), c.scope.project.as_deref(), c.scope.workspace.as_deref(),
             c.scope.agent.as_deref(), c.scope.task.as_deref(), c.kind.as_str(),
             c.status.as_str(), c.source_kind.as_str(), c.directive_level.as_str(),
             &c.title, &c.cue, &c.body, &cond_json, i64::from(c.conditions.always_boot),
-            c.logical_key.as_deref(), &content_hash, c.priority, c.valid_from_ms,
+            &content_hash, c.priority, c.valid_from_ms,
             c.valid_until_ms, c.rev as i64, c.created_at_ms, c.updated_at_ms,
             &c.created_by, &c.updated_by, &fts_text
         ],
@@ -1286,10 +1251,10 @@ fn record_audit(
 
 fn record_change(tx: &Connection, claim: &Claim, kind: &str, now: i64) -> Result<()> {
     tx.execute(
-        "INSERT INTO change_log(namespace, claim_id, uri, rev, kind, directive_level, created_at_ms)
+        "INSERT INTO change_log(namespace, claim_id, key, rev, kind, directive_level, created_at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
-            &claim.scope.namespace, &claim.id, &claim.uri, claim.rev as i64,
+            &claim.scope.namespace, &claim.id, &claim.key, claim.rev as i64,
             kind, claim.directive_level.as_str(), now
         ],
     )?;

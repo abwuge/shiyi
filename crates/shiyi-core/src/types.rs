@@ -248,7 +248,7 @@ pub struct Evidence {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Claim {
     pub id: String,
-    pub uri: String,
+    pub key: String,
     pub scope: Scope,
     pub kind: ClaimKind,
     pub status: ClaimStatus,
@@ -258,8 +258,6 @@ pub struct Claim {
     pub cue: String,
     pub body: String,
     pub conditions: Conditions,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub logical_key: Option<String>,
     pub priority: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_from_ms: Option<i64>,
@@ -275,7 +273,7 @@ pub struct Claim {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimDraft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub uri: Option<String>,
+    pub key: Option<String>,
     #[serde(default)]
     pub scope: Scope,
     #[serde(default)]
@@ -289,8 +287,6 @@ pub struct ClaimDraft {
     pub body: String,
     #[serde(default)]
     pub conditions: Conditions,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub logical_key: Option<String>,
     #[serde(default = "default_priority")]
     pub priority: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -354,10 +350,6 @@ pub enum ProposalOp {
         src_claim_id: String,
         dst_claim_id: String,
         relation: String,
-    },
-    AddAlias {
-        claim_id: String,
-        alias_uri: String,
     },
 }
 
@@ -459,7 +451,7 @@ pub struct ResolveEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlannedItem {
     pub claim_id: String,
-    pub uri: String,
+    pub key: String,
     pub rev: u64,
     pub kind: ClaimKind,
     pub source_kind: SourceKind,
@@ -477,7 +469,7 @@ pub struct PlannedItem {
 pub struct InvalidationEntry {
     pub change_seq: u64,
     pub claim_id: String,
-    pub uri: String,
+    pub key: String,
     pub rev: u64,
     pub kind: String,
     pub directive_level: DirectiveLevel,
@@ -554,19 +546,8 @@ pub struct MaintainReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ClaimSummary {
-    pub id: String,
-    pub uri: String,
-    pub title: String,
-    pub cue: String,
-    pub priority: i32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimDetail {
     pub claim: Claim,
-    pub aliases: Vec<String>,
-    pub children: Vec<ClaimSummary>,
     pub evidences: Vec<Evidence>,
     pub relations: Vec<(String, String)>,
 }

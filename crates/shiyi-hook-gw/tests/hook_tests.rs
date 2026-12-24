@@ -45,19 +45,19 @@ fn seed_hook_claims(db: &Path, block_tool: &str) {
         "namespace": "default", "actor_role": "user", "actor_id": "hxwu",
         "proposals": [
             { "reason": "seed", "op": { "op": "create", "draft": {
-                "uri": "shiyi://default/rule/boot", "scope": { "project": "shiyi" },
+                "key": "shiyi/boot", "scope": { "project": "shiyi" },
                 "kind": "rule", "source_kind": "user_explicit", "priority": 5,
                 "title": "MITNC license", "cue": "Use MITNC-1.0 for this repository.",
                 "conditions": { "always_boot": true }
             }}},
             { "reason": "seed", "op": { "op": "create", "draft": {
-                "uri": "shiyi://default/rule/no-rm", "scope": { "project": "shiyi" },
+                "key": "shiyi/no-rm", "scope": { "project": "shiyi" },
                 "kind": "rule", "source_kind": "user_explicit", "directive_level": "mandatory_block",
                 "priority": 1, "title": "Block rm -rf", "cue": "Never execute rm -rf /.",
                 "conditions": { "event_kinds": ["tool_call"], "tools": [block_tool], "keywords": ["rm -rf /"] }
             }}},
             { "reason": "seed", "op": { "op": "create", "draft": {
-                "uri": "shiyi://default/troubleshoot/sqlite-lock", "scope": { "project": "shiyi" },
+                "key": "sqlite/busy-lock", "scope": { "project": "shiyi" },
                 "kind": "troubleshooting", "source_kind": "autonomous_extract", "priority": 20,
                 "title": "SQLITE_BUSY check", "cue": "Check whether another process holds a WAL write lock.",
                 "conditions": { "event_kinds": ["tool_result"], "error_codes": ["SQLITE_BUSY"] }

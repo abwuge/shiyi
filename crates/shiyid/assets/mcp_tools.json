@@ -48,26 +48,26 @@
   },
   {
     "name": "memory_search",
-    "description": "Search or browse active memories by lexical/semantic query, optional project, or URI prefix.",
+    "description": "Search or browse active memories by lexical/semantic query, optional project, or key prefix.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "query": { "type": "string" },
         "namespace": { "type": "string", "default": "default" },
         "project": { "type": "string" },
-        "uri_prefix": { "type": "string" },
+        "key_prefix": { "type": "string", "description": "Optional shallow key prefix (e.g. ops/ or skills/)." },
         "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 }
       }
     }
   },
   {
     "name": "memory_get",
-    "description": "Fetch full L2 claim body, aliases, child memories, evidence lineage, and relations by ID or URI.",
+    "description": "Fetch full L2 claim body, evidence lineage, and relations by ID or key.",
     "inputSchema": {
       "type": "object",
-      "required": ["id_or_uri"],
+      "required": ["id_or_key"],
       "properties": {
-        "id_or_uri": { "type": "string" },
+        "id_or_key": { "type": "string" },
         "namespace": { "type": "string", "default": "default" }
       }
     }
@@ -105,7 +105,7 @@
                         "description": "Full content and metadata for creating or superseding a claim.",
                         "required": ["title", "cue", "source_kind"],
                         "properties": {
-                          "uri": { "type": "string", "description": "Canonical URI such as core://projects/shiyi/example." },
+                          "key": { "type": "string", "description": "Short schemeless slug (1-2 segments, e.g. engineering/simplicity or ops/amd-2-shiyi)." },
                           "scope": {
                             "type": "object",
                             "properties": {
@@ -136,7 +136,6 @@
                               "keywords": { "type": "array", "items": { "type": "string" } }
                             }
                           },
-                          "logical_key": { "type": "string" },
                           "priority": { "type": "integer", "default": 50 },
                           "valid_from_ms": { "type": "integer" },
                           "valid_until_ms": { "type": "integer" }
@@ -194,7 +193,7 @@
                         "type": "object",
                         "required": ["title", "cue", "source_kind"],
                         "properties": {
-                          "uri": { "type": "string" },
+                          "key": { "type": "string" },
                           "scope": { "type": "object" },
                           "kind": { "type": "string", "enum": ["rule", "preference", "decision", "fact", "troubleshooting", "episode"], "default": "fact" },
                           "source_kind": { "type": "string", "enum": ["user_explicit", "authorized_maintainer", "autonomous_extract", "untrusted_repo"] },
@@ -203,7 +202,6 @@
                           "cue": { "type": "string" },
                           "body": { "type": "string", "default": "" },
                           "conditions": { "type": "object" },
-                          "logical_key": { "type": "string" },
                           "priority": { "type": "integer", "default": 50 },
                           "valid_from_ms": { "type": "integer" },
                           "valid_until_ms": { "type": "integer" }
@@ -246,15 +244,6 @@
                       "src_claim_id": { "type": "string" },
                       "dst_claim_id": { "type": "string" },
                       "relation": { "type": "string" }
-                    }
-                  },
-                  {
-                    "type": "object",
-                    "required": ["op", "claim_id", "alias_uri"],
-                    "properties": {
-                      "op": { "const": "add_alias" },
-                      "claim_id": { "type": "string" },
-                      "alias_uri": { "type": "string" }
                     }
                   }
                 ]
@@ -351,17 +340,16 @@
   },
   {
     "name": "memory_audit",
-    "description": "Run deterministic memory health diagnostics (L0 boot budget, unscoped project claims, stub cues, bloated claims, crowded prefixes, near-duplicate embeddings, stale episodes, relative dates) and optionally return the built-in consolidation skill guide.",
+    "description": "Run deterministic memory health diagnostics (L0 boot budget, malformed keys, weak cues, bloated claims, near-duplicate embeddings, stale episodes, relative dates) and optionally return the built-in consolidation skill guide.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "namespace": { "type": "string", "default": "default" },
         "project": { "type": "string", "description": "Optional project filter." },
-        "uri_prefix": { "type": "string", "description": "Optional URI prefix filter (e.g. core://projects/shiyi)." },
+        "key_prefix": { "type": "string", "description": "Optional key prefix filter (e.g. ops/ or skills/)." },
         "include_guide": { "type": "boolean", "default": true, "description": "Include the built-in Shiyi memory consolidation playbook (set false if the skill is already loaded)." },
         "stale_episode_days": { "type": "integer", "minimum": 1, "default": 14 },
         "bloated_tokens": { "type": "integer", "minimum": 100, "default": 800 },
-        "crowded_children": { "type": "integer", "minimum": 2, "default": 10 },
         "similarity_threshold": { "type": "number", "minimum": 0.5, "maximum": 1.0, "default": 0.85 },
         "max_findings": { "type": "integer", "minimum": 1, "maximum": 100, "default": 25 }
       }

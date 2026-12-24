@@ -325,21 +325,21 @@ impl ShiyiClient {
         &self,
         namespace: &str,
         project: Option<&str>,
-        uri_prefix: Option<&str>,
+        key_prefix: Option<&str>,
         query: &str,
         limit: usize,
     ) -> ClientResult<Vec<Claim>> {
-        let body = json!({ "namespace": namespace, "project": project, "uri_prefix": uri_prefix, "query": redact_secrets(query), "limit": limit });
+        let body = json!({ "namespace": namespace, "project": project, "key_prefix": key_prefix, "query": redact_secrets(query), "limit": limit });
         self.dispatch("/v1/search", body, |e| {
-            e.search(namespace, project, uri_prefix, query, limit)
+            e.search(namespace, project, key_prefix, query, limit)
         })
         .await
     }
 
-    pub async fn get_claim(&self, id_or_uri: &str, namespace: &str) -> ClientResult<ClaimDetail> {
-        let body = json!({ "id_or_uri": id_or_uri, "namespace": namespace });
+    pub async fn get_claim(&self, id_or_key: &str, namespace: &str) -> ClientResult<ClaimDetail> {
+        let body = json!({ "id_or_key": id_or_key, "namespace": namespace });
         self.dispatch("/v1/claims/lookup", body, |e| {
-            e.get_claim(id_or_uri, namespace)
+            e.get_claim(id_or_key, namespace)
         })
         .await
     }

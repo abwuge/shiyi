@@ -115,7 +115,7 @@ struct SearchBody {
     #[serde(default = "default_ns")]
     namespace: String,
     project: Option<String>,
-    uri_prefix: Option<String>,
+    key_prefix: Option<String>,
     #[serde(default)]
     query: String,
     #[serde(default = "default_limit")]
@@ -123,7 +123,7 @@ struct SearchBody {
 }
 #[derive(Deserialize)]
 struct LookupBody {
-    id_or_uri: String,
+    id_or_key: String,
     #[serde(default = "default_ns")]
     namespace: String,
 }
@@ -420,9 +420,9 @@ async fn v1_resolve(
         rec,
         move |e| e.resolve(&b.context, &b.event),
         |p, r| {
-            let (cnt, uris, meta) = summarize_resolve_plan(p);
+            let (cnt, keys, meta) = summarize_resolve_plan(p);
             r.result_count = cnt;
-            r.returned_uris = uris;
+            r.returned_keys = keys;
             r.meta = meta;
         },
     )
@@ -443,11 +443,11 @@ async fn v1_explain(
         move |e| e.explain(&b.query, &b.context, None),
         |rep, r| {
             r.result_count = rep.entries.len();
-            r.returned_uris = rep
+            r.returned_keys = rep
                 .entries
                 .iter()
                 .take(20)
-                .map(|e| e.claim.uri.clone())
+                .map(|e| e.claim.key.clone())
                 .collect();
         },
     )
@@ -464,9 +464,9 @@ async fn v1_search(
     rec.query_text = if !b.query.is_empty() {
         Some(b.query.clone())
     } else {
-        b.uri_prefix.as_ref().map(|p| format!("prefix:{p}"))
+        b.key_prefix.as_ref().map(|p| format!("prefix:{p}"))
     };
-    rec.meta = json!({ "uri_prefix": b.uri_prefix, "limit": b.limit });
+    rec.meta = json!({ "key_prefix": b.key_prefix, "limit": b.limit });
     run_logged(
         s,
         rec,
@@ -474,14 +474,14 @@ async fn v1_search(
             e.search(
                 &b.namespace,
                 b.project.as_deref(),
-                b.uri_prefix.as_deref(),
+                b.key_prefix.as_deref(),
                 &b.query,
                 b.limit,
             )
         },
         |cl, r| {
             r.result_count = cl.len();
-            r.returned_uris = cl.iter().take(20).map(|x| x.uri.clone()).collect();
+            r.returned_keys = cl.iter().take(20).map(|x| x.key.clone()).collect();
         },
     )
     .await
@@ -493,14 +493,14 @@ async fn v1_lookup(
     Json(b): Json<LookupBody>,
 ) -> Response {
     let mut rec = rest_rec("get", &c, &b.namespace);
-    rec.query_text = Some(b.id_or_uri.clone());
+    rec.query_text = Some(b.id_or_key.clone());
     run_logged(
         s,
         rec,
-        move |e| e.get_claim(&b.id_or_uri, &b.namespace),
+        move |e| e.get_claim(&b.id_or_key, &b.namespace),
         |d, r| {
             r.result_count = 1;
-            r.returned_uris = vec![d.claim.uri.clone()];
+            r.returned_keys = vec![d.claim.key.clone()];
         },
     )
     .await
@@ -594,7 +594,7 @@ async fn v1_transition(
         },
         move |claim, r| {
             r.result_count = 1;
-            r.returned_uris = vec![claim.uri.clone()];
+            r.returned_keys = vec![claim.key.clone()];
             r.meta = json!({ "action": action });
         },
     )

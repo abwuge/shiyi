@@ -40,7 +40,7 @@ pub fn row_to_claim(row: &rusqlite::Row<'_>) -> rusqlite::Result<Claim> {
     let cond_json: String = row.get(10)?;
     Ok(Claim {
         id: row.get(0)?,
-        uri: row.get(1)?,
+        key: row.get(1)?,
         scope: serde_json::from_str(&scope_json).unwrap_or_default(),
         kind: ClaimKind::parse(&row.get::<_, String>(3)?),
         status: ClaimStatus::parse(&row.get::<_, String>(4)?),
@@ -50,15 +50,14 @@ pub fn row_to_claim(row: &rusqlite::Row<'_>) -> rusqlite::Result<Claim> {
         cue: row.get(8)?,
         body: row.get(9)?,
         conditions: serde_json::from_str(&cond_json).unwrap_or_default(),
-        logical_key: row.get(11)?,
-        priority: row.get(12)?,
-        valid_from_ms: row.get(13)?,
-        valid_until_ms: row.get(14)?,
-        rev: row.get::<_, i64>(15)? as u64,
-        created_at_ms: row.get(16)?,
-        updated_at_ms: row.get(17)?,
-        created_by: row.get(18)?,
-        updated_by: row.get(19)?,
+        priority: row.get(11)?,
+        valid_from_ms: row.get(12)?,
+        valid_until_ms: row.get(13)?,
+        rev: row.get::<_, i64>(14)? as u64,
+        created_at_ms: row.get(15)?,
+        updated_at_ms: row.get(16)?,
+        created_by: row.get(17)?,
+        updated_by: row.get(18)?,
     })
 }
 
@@ -69,12 +68,12 @@ pub fn query_claims<P: Params>(conn: &Connection, sql: &str, p: P) -> Result<Vec
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-pub const CLAIM_SELECT_COLS: &str = "id, uri, scope_json, kind, status, source_kind, \
-    directive_level, title, cue, body, conditions_json, logical_key, priority, \
+pub const CLAIM_SELECT_COLS: &str = "id, key, scope_json, kind, status, source_kind, \
+    directive_level, title, cue, body, conditions_json, priority, \
     valid_from_ms, valid_until_ms, rev, created_at_ms, updated_at_ms, created_by, updated_by";
 
-pub const CLAIM_SELECT_C: &str = "c.id, c.uri, c.scope_json, c.kind, c.status, c.source_kind, \
-    c.directive_level, c.title, c.cue, c.body, c.conditions_json, c.logical_key, c.priority, \
+pub const CLAIM_SELECT_C: &str = "c.id, c.key, c.scope_json, c.kind, c.status, c.source_kind, \
+    c.directive_level, c.title, c.cue, c.body, c.conditions_json, c.priority, \
     c.valid_from_ms, c.valid_until_ms, c.rev, c.created_at_ms, c.updated_at_ms, c.created_by, c.updated_by";
 
 fn any_eq_ci(list: &[String], val: Option<&str>) -> bool {
@@ -97,7 +96,7 @@ fn planned_item(
 ) -> PlannedItem {
     PlannedItem {
         claim_id: claim.id,
-        uri: claim.uri,
+        key: claim.key,
         rev: claim.rev,
         kind: claim.kind,
         source_kind: claim.source_kind,
@@ -240,7 +239,7 @@ pub fn fetch_changes_since(
     }
 
     let mut stmt = conn.prepare_cached(
-        "SELECT change_seq, claim_id, uri, rev, kind, directive_level
+        "SELECT change_seq, claim_id, key, rev, kind, directive_level
          FROM change_log WHERE namespace = ?1 AND change_seq > ?2
          ORDER BY change_seq ASC LIMIT ?3",
     )?;
@@ -249,7 +248,7 @@ pub fn fetch_changes_since(
             Ok(InvalidationEntry {
                 change_seq: r.get::<_, i64>(0)? as u64,
                 claim_id: r.get(1)?,
-                uri: r.get(2)?,
+                key: r.get(2)?,
                 rev: r.get::<_, i64>(3)? as u64,
                 kind: r.get(4)?,
                 directive_level: DirectiveLevel::parse(&r.get::<_, String>(5)?),
@@ -280,7 +279,7 @@ pub fn scan_embedding_scores(
     model_id: &str,
     namespace: &str,
     project: Option<&str>,
-    uri_prefix: Option<&str>,
+    key_prefix: Option<&str>,
     exclude_boot: bool,
     query_vec: &[f32],
 ) -> Result<(Vec<(String, f32)>, f32)> {
@@ -291,14 +290,14 @@ pub fn scan_embedding_scores(
          WHERE e.model_id = ?1 AND c.namespace = ?2 AND c.status = 'active'
            AND (?3 = 0 OR c.always_boot = 0)
            AND (?4 IS NULL OR c.scope_project IS NULL OR c.scope_project = ?4)
-           AND (?5 IS NULL OR c.uri LIKE ?5)",
+           AND (?5 IS NULL OR c.key LIKE ?5)",
     )?;
     let mut rows = stmt.query(params![
         model_id,
         namespace,
         i64::from(exclude_boot),
         project,
-        uri_prefix
+        key_prefix
     ])?;
     while let Some(r) = rows.next()? {
         scores.push((
@@ -484,7 +483,7 @@ pub fn resolve_plan(
         let mut stmt = conn.prepare_cached(&fts_sql)?;
         let rows = stmt
             .query_map(params![&fts_query, ns, ctx.scope.project.as_deref()], |r| {
-                Ok((row_to_claim(r)?, r.get::<_, f64>(20)? as f32))
+                Ok((row_to_claim(r)?, r.get::<_, f64>(19)? as f32))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
@@ -667,7 +666,7 @@ pub fn explain_query(
         let sql = format!(
             "SELECT {CLAIM_SELECT_COLS} FROM claims
              WHERE namespace = ?1 AND (scope_project IS NULL OR scope_project = ?2)
-               AND (uri LIKE ?3 OR title LIKE ?3 OR cue LIKE ?3)
+               AND (key LIKE ?3 OR title LIKE ?3 OR cue LIKE ?3)
              ORDER BY updated_at_ms DESC LIMIT 15"
         );
         for c in query_claims(conn, &sql, params![ns, ctx.scope.project.as_deref(), &like])? {

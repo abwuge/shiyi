@@ -221,16 +221,16 @@ fn dispatch_tool(
             let plan = engine
                 .resolve(&ctx, &ev)
                 .map_err(|e| ToolErr::App(500, e.to_string()))?;
-            let (cnt, uris, meta) = summarize_resolve_plan(&plan);
+            let (cnt, keys, meta) = summarize_resolve_plan(&plan);
             rec.result_count = cnt;
-            rec.returned_uris = uris;
+            rec.returned_keys = keys;
             rec.meta = meta;
             Ok(ok_tool_value(plan))
         }
         "memory_search" => {
             let q = args.get("query").and_then(Value::as_str).unwrap_or("");
             let proj = args.get("project").and_then(Value::as_str);
-            let prefix = args.get("uri_prefix").and_then(Value::as_str);
+            let prefix = args.get("key_prefix").and_then(Value::as_str);
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(10) as usize;
             rec.project = proj.map(String::from);
             rec.query_text = if !q.is_empty() {
@@ -238,22 +238,22 @@ fn dispatch_tool(
             } else {
                 prefix.map(|p| format!("prefix:{p}"))
             };
-            rec.meta = json!({ "uri_prefix": prefix, "limit": limit });
+            rec.meta = json!({ "key_prefix": prefix, "limit": limit });
             let claims = engine
                 .search(ns, proj, prefix, q, limit)
                 .map_err(|e| ToolErr::App(500, e.to_string()))?;
             rec.result_count = claims.len();
-            rec.returned_uris = claims.iter().take(20).map(|c| c.uri.clone()).collect();
+            rec.returned_keys = claims.iter().take(20).map(|c| c.key.clone()).collect();
             Ok(ok_tool_value(json!({ "claims": claims })))
         }
         "memory_get" => {
-            let id = req_str(&args, "id_or_uri")?;
+            let id = req_str(&args, "id_or_key")?;
             rec.query_text = Some(id.into());
             let detail = engine
                 .get_claim(id, ns)
                 .map_err(|e| ToolErr::App(404, e.to_string()))?;
             rec.result_count = 1;
-            rec.returned_uris = vec![detail.claim.uri.clone()];
+            rec.returned_keys = vec![detail.claim.key.clone()];
             Ok(ok_tool_value(detail))
         }
         "memory_propose" => {
@@ -285,11 +285,11 @@ fn dispatch_tool(
                 .explain(q, &ctx, None)
                 .map_err(|e| ToolErr::App(500, e.to_string()))?;
             rec.result_count = report.entries.len();
-            rec.returned_uris = report
+            rec.returned_keys = report
                 .entries
                 .iter()
                 .take(20)
-                .map(|e| e.claim.uri.clone())
+                .map(|e| e.claim.key.clone())
                 .collect();
             Ok(ok_tool_value(report))
         }
@@ -326,7 +326,7 @@ fn dispatch_tool(
                 .transition_status(cid, status, role, caller_id, reason)
                 .map_err(|e| ToolErr::App(400, e.to_string()))?;
             rec.result_count = 1;
-            rec.returned_uris = vec![c.uri.clone()];
+            rec.returned_keys = vec![c.key.clone()];
             rec.meta = json!({ "action": act, "change_seq": seq });
             Ok(ok_tool_value(json!({ "claim": c, "change_seq": seq })))
         }

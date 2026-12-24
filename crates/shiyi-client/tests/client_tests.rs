@@ -22,7 +22,7 @@ async fn client_ledger_tracks_delivery_dedup_and_budget_truncation_in_explain() 
             proposals: vec![ProposalInput {
                 op: ProposalOp::Create {
                     draft: ClaimDraft {
-                        uri: Some("shiyi://default/rule/boot-style".into()),
+                        key: Some("rule/boot-style".into()),
                         scope: Scope::default(),
                         kind: ClaimKind::Rule,
                         source_kind: SourceKind::UserExplicit,
@@ -35,7 +35,6 @@ async fn client_ledger_tracks_delivery_dedup_and_budget_truncation_in_explain() 
                             always_boot: true,
                             ..Conditions::default()
                         },
-                        logical_key: None,
                         priority: 5,
                         valid_from_ms: None,
                         valid_until_ms: None,
@@ -148,7 +147,7 @@ fn offline_outbox_accepts_only_append_only_observations() {
         proposals: vec![ProposalInput {
             op: ProposalOp::Create {
                 draft: ClaimDraft {
-                    uri: None,
+                    key: None,
                     scope: Scope::default(),
                     kind: ClaimKind::Episode,
                     source_kind: SourceKind::AutonomousExtract,
@@ -157,7 +156,6 @@ fn offline_outbox_accepts_only_append_only_observations() {
                     cue: "cargo test passed cleanly".into(),
                     body: String::new(),
                     conditions: Conditions::default(),
-                    logical_key: None,
                     priority: 60,
                     valid_from_ms: None,
                     valid_until_ms: None,

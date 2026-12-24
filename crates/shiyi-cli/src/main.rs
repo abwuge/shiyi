@@ -36,7 +36,7 @@ enum Cmd {
         #[arg(long, default_value = "")]
         body: String,
         #[arg(long)]
-        uri: Option<String>,
+        key: Option<String>,
         #[arg(long, default_value = "rule")]
         kind: String,
         #[arg(long, default_value = "user_explicit")]
@@ -49,8 +49,6 @@ enum Cmd {
         tool: Option<String>,
         #[arg(long)]
         keyword: Option<String>,
-        #[arg(long)]
-        logical_key: Option<String>,
         #[arg(long, default_value = "cli")]
         reason: String,
     },
@@ -73,7 +71,7 @@ enum Cmd {
         limit: usize,
     },
     Get {
-        id_or_uri: String,
+        id_or_key: String,
     },
     Explain {
         query: String,
@@ -139,14 +137,13 @@ async fn main() {
             title,
             cue,
             body,
-            uri,
+            key,
             kind,
             source,
             directive,
             boot,
             tool,
             keyword,
-            logical_key,
             reason,
         } => {
             let source_kind = SourceKind::parse(source);
@@ -173,7 +170,7 @@ async fn main() {
                 proposals: vec![ProposalInput {
                     op: ProposalOp::Create {
                         draft: ClaimDraft {
-                            uri: uri.clone(),
+                            key: key.clone(),
                             scope,
                             kind: ClaimKind::parse(kind),
                             source_kind,
@@ -182,7 +179,6 @@ async fn main() {
                             cue: cue.clone(),
                             body: body.clone(),
                             conditions,
-                            logical_key: logical_key.clone(),
                             priority: if *boot { 10 } else { 50 },
                             valid_from_ms: None,
                             valid_until_ms: None,
@@ -237,10 +233,10 @@ async fn main() {
                     .expect("search failed"),
             );
         }
-        Cmd::Get { id_or_uri } => {
+        Cmd::Get { id_or_key } => {
             print_json(
                 client
-                    .get_claim(id_or_uri, &cli.namespace)
+                    .get_claim(id_or_key, &cli.namespace)
                     .await
                     .expect("get failed"),
             );
