@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/shiyi-core",
+    "crates/shiyi-audit",
     "crates/shiyi-client",
     "crates/shiyi-oauth",
     "crates/shiyi-telemetry",

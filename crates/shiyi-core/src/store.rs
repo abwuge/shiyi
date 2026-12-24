@@ -88,7 +88,7 @@ impl MemoryEngine {
         self
     }
 
-    fn with_reader<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    pub fn with_reader<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let m = if self.readers.is_empty() {
             &self.writer
         } else {

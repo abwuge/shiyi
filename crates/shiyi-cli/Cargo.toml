@@ -15,6 +15,7 @@ path = "src/main.rs"
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+shiyi-audit = { path = "../shiyi-audit" }
 shiyi-client = { path = "../shiyi-client" }
 shiyi-core = { path = "../shiyi-core" }
 tokio.workspace = true

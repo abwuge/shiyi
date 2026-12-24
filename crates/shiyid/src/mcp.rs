@@ -6,21 +6,13 @@ use shiyi_core::{
     ResolveEvent, text::now_ms,
 };
 
+use shiyi_audit::{AuditOptions, ORGANIZE_SKILL, audit_memory};
 use shiyi_oauth::OAUTH_SCOPE;
 use shiyi_telemetry::{
     InvocationLogger, InvocationQuery, InvocationRecord, summarize_resolve_plan,
 };
 
-const MCP_INSTRUCTIONS: &str = "\
-Shiyi (拾遗) long-term memory MCP server.
-- Read full L2 details with `memory_get(id_or_uri)` or browse with `memory_search(query, uri_prefix, project)`.
-- Write via `memory_propose`: each element in `proposals` wraps a tagged operation object under `op` (nested `op.op`):
-  - create:    {\"op\":{\"op\":\"create\",\"draft\":{\"title\":\"...\",\"cue\":\"...\",\"body\":\"...\",\"uri\":\"core://...\",\"kind\":\"rule\",\"source_kind\":\"user_explicit\",\"scope\":{\"namespace\":\"default\",\"project\":\"...\"},\"conditions\":{\"always_boot\":false,\"keywords\":[\"...\"]}}},\"reason\":\"...\"}
-  - update:    {\"op\":{\"op\":\"update\",\"claim_id\":\"<id>\",\"expected_rev\":1,\"cue\":\"...\",\"body\":\"...\"},\"reason\":\"...\"}
-  - supersede: {\"op\":{\"op\":\"supersede\",\"old_claim_id\":\"<id>\",\"expected_rev\":1,\"draft\":{...}},\"reason\":\"...\"}
-  - add_alias: {\"op\":{\"op\":\"add_alias\",\"claim_id\":\"<id>\",\"alias_uri\":\"core://...\"},\"reason\":\"...\"}
-- Valid `actor_role`: user, agent, organizer, extractor. Valid `source_kind`: user_explicit, authorized_maintainer, autonomous_extract, untrusted_repo.
-- Inspect server invocation telemetry and hit/error statistics with `memory_invocations(mode=\"stats\"|\"recent\")`.";
+const MCP_INSTRUCTIONS: &str = include_str!("../assets/mcp_instructions.md");
 
 static TOOL_SCHEMAS: OnceLock<Vec<Value>> = OnceLock::new();
 
@@ -345,6 +337,22 @@ fn dispatch_tool(
                 .map_err(|e| ToolErr::App(500, e.to_string()))?;
             rec.meta = json!({ "pruned_invocations": pruned_inv });
             Ok(ok_tool_value(report))
+        }
+        "memory_audit" => {
+            let include_guide = args.get("include_guide").and_then(Value::as_bool) != Some(false);
+            let opts: AuditOptions = serde_json::from_value(args)
+                .map_err(|e| ToolErr::Rpc(400, -32602, format!("invalid audit options: {e}")))?;
+            rec.namespace = opts.namespace.clone().unwrap_or_else(|| ns.into());
+            rec.project = opts.project.clone();
+            let report =
+                audit_memory(engine, &opts).map_err(|e| ToolErr::App(500, e.to_string()))?;
+            rec.result_count = report.summary.active_claims;
+            let payload = if include_guide {
+                json!({ "report": report, "guide": ORGANIZE_SKILL })
+            } else {
+                json!({ "report": report })
+            };
+            Ok(ok_tool_value(payload))
         }
         _ => Err(ToolErr::Rpc(404, -32602, format!("unknown tool: {name}"))),
     }

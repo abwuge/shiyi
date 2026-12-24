@@ -150,6 +150,11 @@ try {
         } | ConvertTo-Json -Depth 8
         Write-Utf8File -Path (Join-Path $pluginDir 'hooks.json') -Content ($hooksJson + "`n")
 
+        $skillDir = Join-Path $pluginDir 'skills\shiyi-memory-organize'
+        New-Item -ItemType Directory -Path $skillDir -Force | Out-Null
+        $skillText = ((& (Join-Path $BinDir 'shiyi.exe') skill) -join "`n") + "`n"
+        Write-Utf8File -Path (Join-Path $skillDir 'SKILL.md') -Content $skillText
+
         if ($Url) {
             $serverCfg = [ordered]@{ url = ($Url.TrimEnd('/') + '/mcp') }
             if ($Token) {
@@ -180,6 +185,12 @@ try {
             Write-Utf8File -Path $hooksPath -Content ($codexHooks + "`n")
             Write-Host "Configured Codex hooks in $hooksPath"
         }
+
+        $skillDir = Join-Path $codexDir 'skills\shiyi-memory-organize'
+        New-Item -ItemType Directory -Path $skillDir -Force | Out-Null
+        $skillText = ((& (Join-Path $BinDir 'shiyi.exe') skill) -join "`n") + "`n"
+        Write-Utf8File -Path (Join-Path $skillDir 'SKILL.md') -Content $skillText
+        Write-Host "Installed Codex memory-organize skill in $skillDir"
 
         if ($Url) {
             $cfgToml = Join-Path $codexDir 'config.toml'

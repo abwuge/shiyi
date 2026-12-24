@@ -350,6 +350,24 @@
     }
   },
   {
+    "name": "memory_audit",
+    "description": "Run deterministic memory health diagnostics (L0 boot budget, unscoped project claims, stub cues, bloated claims, crowded prefixes, near-duplicate embeddings, stale episodes, relative dates) and optionally return the built-in consolidation skill guide.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "namespace": { "type": "string", "default": "default" },
+        "project": { "type": "string", "description": "Optional project filter." },
+        "uri_prefix": { "type": "string", "description": "Optional URI prefix filter (e.g. core://projects/shiyi)." },
+        "include_guide": { "type": "boolean", "default": true, "description": "Include the built-in Shiyi memory consolidation playbook (set false if the skill is already loaded)." },
+        "stale_episode_days": { "type": "integer", "minimum": 1, "default": 14 },
+        "bloated_tokens": { "type": "integer", "minimum": 100, "default": 800 },
+        "crowded_children": { "type": "integer", "minimum": 2, "default": 10 },
+        "similarity_threshold": { "type": "number", "minimum": 0.5, "maximum": 1.0, "default": 0.85 },
+        "max_findings": { "type": "integer", "minimum": 1, "maximum": 100, "default": 25 }
+      }
+    }
+  },
+  {
     "name": "memory_invocations",
     "description": "Inspect server-side invocation logs or aggregated usage statistics (hit counts, errors, latency, top returned claims) to analyze and optimize retrieval.",
     "inputSchema": {

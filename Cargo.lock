@@ -1174,12 +1174,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "shiyi-audit"
+version = "0.0.0-dev"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "shiyi-core",
+]
+
+[[package]]
 name = "shiyi-cli"
 version = "0.0.0-dev"
 dependencies = [
  "clap",
  "serde",
  "serde_json",
+ "shiyi-audit",
  "shiyi-client",
  "shiyi-core",
  "tokio",
@@ -1271,6 +1282,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shiyi-audit",
  "shiyi-core",
  "shiyi-embed",
  "shiyi-oauth",

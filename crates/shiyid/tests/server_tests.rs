@@ -282,7 +282,7 @@ async fn mcp_discovery_challenge_and_tools_list_expose_oauth_and_schemas() {
     )
     .await;
     let tools = tools_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 10);
     assert_eq!(tools[0]["securitySchemes"][0]["type"], "oauth2");
     assert_eq!(
         tools[0]["_meta"]["securitySchemes"][0]["scopes"][0],
@@ -431,5 +431,26 @@ async fn mcp_tools_propose_undo_and_invocation_telemetry_work_end_to_end() {
             .as_u64()
             .unwrap()
             >= 4
+    );
+
+    let audit_resp = mcp_call(
+        &srv,
+        API_TOKEN,
+        json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": { "name": "memory_audit", "arguments": { "namespace": "default" } }
+        }),
+    )
+    .await;
+    assert_eq!(audit_resp["result"]["isError"], false);
+    assert!(
+        audit_resp["result"]["structuredContent"]["guide"]
+            .as_str()
+            .unwrap()
+            .contains("shiyi-memory-organize")
+    );
+    assert_eq!(
+        audit_resp["result"]["structuredContent"]["report"]["summary"]["archived_claims"],
+        1
     );
 }

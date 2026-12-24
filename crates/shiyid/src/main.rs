@@ -24,6 +24,7 @@ use shiyi_core::{
 use tokio::sync::broadcast;
 use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 
+use shiyi_audit::{AuditOptions, audit_memory};
 use shiyi_embed::{EmbeddingConfig, OpenAiEmbedder};
 use shiyi_oauth::{OAuth, random_token};
 use shiyi_telemetry::{
@@ -126,12 +127,11 @@ struct LookupBody {
     #[serde(default = "default_ns")]
     namespace: String,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(default)]
 struct TransitionBody {
-    #[serde(default)]
     actor_role: ActorRole,
     actor_id: Option<String>,
-    #[serde(default)]
     reason: String,
 }
 #[derive(Deserialize)]
@@ -252,6 +252,7 @@ async fn serve(a: ServeArgs) {
         .route("/v1/claims/lookup", post(v1_lookup))
         .route("/v1/claims/{id}/{action}", post(v1_transition))
         .route("/v1/maintain", post(v1_maintain))
+        .route("/v1/audit", get(v1_audit))
         .route("/v1/changes", get(v1_changes))
         .route("/v1/invocations", get(v1_invocations_list))
         .route("/v1/invocations/stats", get(v1_invocations_stats))
@@ -619,6 +620,26 @@ async fn v1_maintain(
         move |_, r| {
             r.meta = json!({ "pruned_invocations": pruned_inv });
         },
+    )
+    .await
+}
+
+async fn v1_audit(
+    State(s): State<Arc<AppState>>,
+    Extension(c): Extension<CallerIdentity>,
+    Query(opts): Query<AuditOptions>,
+) -> Response {
+    let mut rec = rest_rec(
+        "audit",
+        &c,
+        opts.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE),
+    );
+    rec.project = opts.project.clone();
+    run_logged(
+        s,
+        rec,
+        move |e| audit_memory(e, &opts),
+        |rep, r| r.result_count = rep.summary.active_claims,
     )
     .await
 }

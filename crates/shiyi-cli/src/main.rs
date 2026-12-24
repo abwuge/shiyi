@@ -96,6 +96,7 @@ enum Cmd {
         #[arg(long)]
         undo_retention_days: Option<u64>,
     },
+    Skill,
 }
 
 fn home_shiyi(sub: &str) -> PathBuf {
@@ -112,6 +113,10 @@ fn print_json(val: impl Serialize) {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let cli = Cli::parse();
+    if matches!(cli.cmd, Cmd::Skill) {
+        print!("{}", shiyi_audit::ORGANIZE_SKILL);
+        return;
+    }
     let client = if let Some(url) = &cli.url {
         let mut cfg = RemoteConfig::new(url, cli.token.clone(), home_shiyi("state"));
         cfg.resolve_timeout_ms = 5000;
@@ -287,5 +292,6 @@ async fn main() {
                     .expect("maintain failed"),
             );
         }
+        Cmd::Skill => unreachable!(),
     }
 }

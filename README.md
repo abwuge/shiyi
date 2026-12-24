@@ -91,14 +91,14 @@ Any client that supports **Streamable HTTP MCP** can connect directly to `/mcp`:
 
 - **Bearer authentication**: Send `Authorization: Bearer <api-token>` in MCP request headers.
 - **OAuth 2.1**: Embedded Dynamic Client Registration, PKCE S256, and persistent rotating refresh tokens for hosted clients such as ChatGPT Apps and Connectors ([clients/chatgpt/README.md](clients/chatgpt/README.md)).
-- Exposes `memory_resolve`, `memory_search`, `memory_get`, `memory_propose`, `memory_explain`, `memory_undo_batch`, `memory_lifecycle`, `memory_maintain`, and `memory_invocations`.
+- Exposes `memory_resolve`, `memory_search`, `memory_get`, `memory_propose`, `memory_explain`, `memory_undo_batch`, `memory_lifecycle`, `memory_maintain`, `memory_audit`, and `memory_invocations`.
 
 ### 2. Hook-Protocol-Compatible Clients
 
 Clients with command-based lifecycle hooks (`SessionStart`, `PreInvocation` / `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`) pair `shiyi-hook` with MCP for automatic startup memory guidelines and L0/L1 context injection, tool-error diagnostics, and `user_explicit` hard-blocking on `PreToolUse`:
 
-- **Antigravity** (`clients/antigravity/`): Native plugin bundling lifecycle hooks and Streamable HTTP MCP config.
-- **Codex** (`clients/codex/`): `shiyi-hook --host codex` with `~/.codex/hooks.json` and Streamable HTTP MCP ([clients/codex/README.md](clients/codex/README.md)).
+- **Antigravity** (`clients/antigravity/`): Native plugin bundling lifecycle hooks, Streamable HTTP MCP config, and the built-in `shiyi-memory-organize` skill.
+- **Codex** (`clients/codex/`): `shiyi-hook --host codex` with `~/.codex/hooks.json`, built-in `shiyi-memory-organize` skill, and Streamable HTTP MCP ([clients/codex/README.md](clients/codex/README.md)).
 
 `shiyi-hook` works against either a remote `shiyid` server or a local embedded SQLite database.
 

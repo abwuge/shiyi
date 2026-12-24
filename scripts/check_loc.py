@@ -20,6 +20,7 @@ from pathlib import Path
 
 PROD_LOC_BUDGETS: dict[str, int] = {
     "shiyi-core": 3000,
+    "shiyi-audit": 300,
     "shiyid": 1200,
     "shiyi-oauth": 600,
     "shiyi-telemetry": 450,

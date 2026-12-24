@@ -293,6 +293,10 @@ EOF
 }
 EOF
 
+  skill_dir="${plugin_dir}/skills/shiyi-memory-organize"
+  mkdir -p "${skill_dir}"
+  "${BIN_DIR}/shiyi" skill > "${skill_dir}/SKILL.md"
+
   if [ -n "$URL" ]; then
     mcp_url="$(json_escape "${URL%/}/mcp")"
     (
@@ -403,6 +407,11 @@ configure_codex() {
 EOF
     printf 'Configured Codex hooks in %s\n' "$hooks_path"
   fi
+
+  skill_dir="${codex_dir}/skills/shiyi-memory-organize"
+  mkdir -p "${skill_dir}"
+  "${BIN_DIR}/shiyi" skill > "${skill_dir}/SKILL.md"
+  printf 'Installed Codex memory-organize skill in %s\n' "$skill_dir"
 
   if [ -n "$URL" ]; then
     cfg_toml="${codex_dir}/config.toml"
