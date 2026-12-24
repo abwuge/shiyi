@@ -62,10 +62,8 @@ jobs:
           SHIYI_VERSION: ${{ steps.ver.outputs.version }}
           CC_x86_64_unknown_linux_musl: musl-gcc
           AR_x86_64_unknown_linux_musl: ar
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
           AR_aarch64_unknown_linux_musl: ar
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
         run: cargo build --release --locked --target ${{ matrix.target }} --bins
       - name: Verify built binary (Unix)
         if: runner.os != 'Windows'
@@ -73,6 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           "target/${{ matrix.target }}/release/shiyi" --version
+          "target/${{ matrix.target }}/release/shiyi" skill >/dev/null
           if [ "${{ matrix.musl }}" = "true" ]; then
             if ldd "target/${{ matrix.target }}/release/shiyi" 2>&1 | grep -qiE 'libc\.so\.6|glibc'; then
               echo "Expected static musl binary without glibc dependency" >&2

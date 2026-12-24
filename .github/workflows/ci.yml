@@ -75,11 +75,11 @@ jobs:
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
           AR_x86_64_unknown_linux_musl: ar
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
         run: |
           set -euo pipefail
           cargo build --locked --target x86_64-unknown-linux-musl --bins
           target/x86_64-unknown-linux-musl/debug/shiyi --version
+          target/x86_64-unknown-linux-musl/debug/shiyi skill >/dev/null
           if ldd target/x86_64-unknown-linux-musl/debug/shiyi 2>&1 | grep -qiE 'libc\.so\.6|glibc'; then
             echo "Expected static musl binary without glibc dependency" >&2
             exit 1
