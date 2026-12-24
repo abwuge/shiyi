@@ -5,6 +5,7 @@ REPO="${SHIYI_REPO:-abwuge/shiyi}"
 VERSION="${SHIYI_VERSION:-}"
 BIN_DIR="${SHIYI_BIN_DIR:-$HOME/.local/bin}"
 CONFIG_DIR="${SHIYI_CONFIG_DIR:-$HOME/.config/shiyi}"
+LIBC="${SHIYI_LIBC:-auto}"
 CLIENT=""
 URL=""
 TOKEN=""
@@ -23,6 +24,7 @@ Usage:
 Options:
   --version <tag>           Release tag to install (default: latest release, including pre-releases)
   --bin-dir <dir>           Destination directory for binaries (default: ~/.local/bin)
+  --libc <auto|gnu|musl>    Linux C library variant (default: auto; prefers musl on musl or glibc < 2.35)
   --client <name>           Configure hook client: antigravity | codex
   --url <url>               Remote shiyid server URL (e.g. https://shiyi.example.com)
   --token <token>           Bearer API token for remote shiyid server
@@ -58,6 +60,11 @@ parse_args() {
       --bin-dir)
         [ $# -ge 2 ] || die "--bin-dir requires a value"
         BIN_DIR="$2"
+        shift 2
+        ;;
+      --libc)
+        [ $# -ge 2 ] || die "--libc requires a value (auto, gnu, or musl)"
+        LIBC="$2"
         shift 2
         ;;
       --client)
@@ -102,12 +109,50 @@ parse_args() {
     esac
   done
 
+  if [ "$LIBC" != "auto" ] && [ "$LIBC" != "gnu" ] && [ "$LIBC" != "musl" ]; then
+    die "Unsupported --libc '${LIBC}'; expected 'auto', 'gnu', or 'musl'"
+  fi
   if [ -n "$CLIENT" ] && [ "$CLIENT" != "antigravity" ] && [ "$CLIENT" != "codex" ]; then
     die "Unsupported --client '${CLIENT}'; expected 'antigravity' or 'codex'"
   fi
   if [ "$LOCAL_MODE" -eq 1 ] && [ -n "$URL" ]; then
     die "Use either --local or --url, not both"
   fi
+}
+
+detect_linux_libc() {
+  case "$LIBC" in
+    gnu|musl)
+      printf '%s' "$LIBC"
+      return
+      ;;
+  esac
+
+  if ! command -v ldd >/dev/null 2>&1; then
+    printf 'musl'
+    return
+  fi
+
+  ldd_out="$(ldd --version 2>&1 || true)"
+  case "$ldd_out" in
+    *musl*|*MUSL*)
+      printf 'musl'
+      return
+      ;;
+  esac
+
+  # Release gnu binaries are built on Ubuntu 22.04 (glibc 2.35); prefer static musl on older glibc.
+  glibc_ver="$(printf '%s\n' "$ldd_out" | awk 'NR==1 { sub(/[[:space:]]+$/, ""); if (match($0, /[0-9]+\.[0-9]+$/)) print substr($0, RSTART, RLENGTH) }')"
+  if [ -n "$glibc_ver" ]; then
+    major="${glibc_ver%%.*}"
+    minor="${glibc_ver#*.}"
+    if [ "$major" -gt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -ge 35 ]; }; then
+      printf 'gnu'
+      return
+    fi
+  fi
+
+  printf 'musl'
 }
 
 detect_target() {
@@ -121,9 +166,10 @@ detect_target() {
       esac
       ;;
     Linux)
+      libc="$(detect_linux_libc)"
       case "$arch" in
-        arm64|aarch64) printf 'aarch64-unknown-linux-gnu' ;;
-        x86_64|amd64)  printf 'x86_64-unknown-linux-gnu' ;;
+        arm64|aarch64) printf 'aarch64-unknown-linux-%s' "$libc" ;;
+        x86_64|amd64)  printf 'x86_64-unknown-linux-%s' "$libc" ;;
         *)             die "Unsupported Linux architecture: $arch" ;;
       esac
       ;;

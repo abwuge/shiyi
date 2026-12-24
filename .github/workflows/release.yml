@@ -26,8 +26,14 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-22.04
+            musl: true
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-22.04-arm
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-22.04-arm
+            musl: true
           - target: aarch64-apple-darwin
             os: macos-latest
           - target: x86_64-pc-windows-msvc
@@ -35,6 +41,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Install musl toolchain
+        if: matrix.musl
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
       - name: Resolve version from tag
         id: ver
         shell: bash
@@ -48,7 +60,25 @@ jobs:
       - name: Build release binaries
         env:
           SHIYI_VERSION: ${{ steps.ver.outputs.version }}
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          AR_x86_64_unknown_linux_musl: ar
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+          AR_aarch64_unknown_linux_musl: ar
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
         run: cargo build --release --locked --target ${{ matrix.target }} --bins
+      - name: Verify built binary (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          "target/${{ matrix.target }}/release/shiyi" --version
+          if [ "${{ matrix.musl }}" = "true" ]; then
+            if ldd "target/${{ matrix.target }}/release/shiyi" 2>&1 | grep -qiE 'libc\.so\.6|glibc'; then
+              echo "Expected static musl binary without glibc dependency" >&2
+              exit 1
+            fi
+          fi
       - name: Package release archive (Unix)
         if: runner.os != 'Windows'
         shell: bash
