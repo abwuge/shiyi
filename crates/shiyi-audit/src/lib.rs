@@ -169,7 +169,7 @@ pub fn audit_memory(engine: &MemoryEngine, opts: &AuditOptions) -> Result<AuditR
                 rel.push(item(c, None, Some(format!("relative time phrase '{p}'"))));
             }
         }
-        bloated.sort_by(|a, b| b.estimated_tokens.cmp(&a.estimated_tokens));
+        bloated.sort_by_key(|a| std::cmp::Reverse(a.estimated_tokens));
         let similar_pairs = find_similar_pairs(&active, &vecs, &linked, sim_thresh, cap);
         for v in [&mut malformed, &mut weak, &mut bloated, &mut stale, &mut conflicted, &mut rel] {
             v.truncate(cap);
