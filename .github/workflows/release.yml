@@ -13,8 +13,13 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  ci:
+    name: CI Gate
+    uses: ./.github/workflows/ci.yml
+
   build-binaries:
     name: Build (${{ matrix.target }})
+    needs: [ci]
     strategy:
       fail-fast: false
       matrix:
@@ -126,6 +131,7 @@ jobs:
 
   docker-build:
     name: Docker (${{ matrix.platform }})
+    needs: [ci]
     strategy:
       fail-fast: false
       matrix:
