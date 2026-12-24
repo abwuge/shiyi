@@ -12,6 +12,8 @@ use shiyi_core::{
     ContextAction, DEFAULT_NAMESPACE, EventKind, MemoryEngine, ResolveContext, ResolveEvent, Scope,
 };
 
+const SESSION_START_GUIDE: &str = include_str!("../assets/session_start.md");
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HostKind {
     Antigravity,
@@ -332,11 +334,13 @@ async fn dispatch_event(
                 kind: EventKind::Boot,
                 ..ResolveEvent::default()
             };
-            client
+            let guide = SESSION_START_GUIDE.trim();
+            let text = client
                 .resolve_and_pack(session_id, 0, &ctx, ev)
                 .await
                 .prompt_block
-                .map_or_else(|| json!({}), |b| inject_json(host, "SessionStart", b))
+                .map_or_else(|| guide.to_string(), |b| format!("{guide}\n\n{b}"));
+            inject_json(host, "SessionStart", text)
         }
         "PreInvocation" | "UserPromptSubmit" => {
             let mut blocks = client.take_diagnostics(session_id);

@@ -95,9 +95,9 @@ Any client that supports **Streamable HTTP MCP** can connect directly to `/mcp`:
 
 ### 2. Hook-Protocol-Compatible Clients
 
-Clients with command-based lifecycle hooks (`SessionStart`, `PreInvocation` / `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`) pair `shiyi-hook` with MCP for automatic L0/L1 context injection, tool-error diagnostics, and `user_explicit` hard-blocking on `PreToolUse`:
+Clients with command-based lifecycle hooks (`SessionStart`, `PreInvocation` / `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`) pair `shiyi-hook` with MCP for automatic startup memory guidelines and L0/L1 context injection, tool-error diagnostics, and `user_explicit` hard-blocking on `PreToolUse`:
 
-- **Antigravity** (`clients/antigravity/`): Native plugin bundling lifecycle hooks, Streamable HTTP MCP config, and agent rules.
+- **Antigravity** (`clients/antigravity/`): Native plugin bundling lifecycle hooks and Streamable HTTP MCP config.
 - **Codex** (`clients/codex/`): `shiyi-hook --host codex` with `~/.codex/hooks.json` and Streamable HTTP MCP ([clients/codex/README.md](clients/codex/README.md)).
 
 `shiyi-hook` works against either a remote `shiyid` server or a local embedded SQLite database.

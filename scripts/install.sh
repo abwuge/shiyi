@@ -228,9 +228,8 @@ EOF
 }
 
 configure_antigravity() {
-  tag="$1"
   plugin_dir="${HOME}/.gemini/config/plugins/shiyi"
-  mkdir -p "${plugin_dir}/rules"
+  mkdir -p "${plugin_dir}"
   hook_bin="$(json_escape "${BIN_DIR}/shiyi-hook")"
 
   cat > "${plugin_dir}/plugin.json" <<'EOF'
@@ -293,10 +292,6 @@ EOF
   }
 }
 EOF
-
-  if ! curl -fsSL "https://raw.githubusercontent.com/${REPO}/${tag}/clients/antigravity/rules/AGENTS.md" -o "${plugin_dir}/rules/AGENTS.md" 2>/dev/null; then
-    curl -fsSL "https://raw.githubusercontent.com/${REPO}/main/clients/antigravity/rules/AGENTS.md" -o "${plugin_dir}/rules/AGENTS.md"
-  fi
 
   if [ -n "$URL" ]; then
     mcp_url="$(json_escape "${URL%/}/mcp")"
@@ -480,7 +475,7 @@ main() {
   write_client_config
 
   case "$CLIENT" in
-    antigravity) configure_antigravity "$tag" ;;
+    antigravity) configure_antigravity ;;
     codex)       configure_codex ;;
   esac
 

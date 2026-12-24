@@ -131,8 +131,7 @@ try {
 
     if ($Client -eq 'antigravity') {
         $pluginDir = Join-Path $HOME '.gemini\config\plugins\shiyi'
-        $rulesDir = Join-Path $pluginDir 'rules'
-        New-Item -ItemType Directory -Path $rulesDir -Force | Out-Null
+        New-Item -ItemType Directory -Path $pluginDir -Force | Out-Null
 
         $pluginJson = [ordered]@{
             name   = 'shiyi'
@@ -150,13 +149,6 @@ try {
             }
         } | ConvertTo-Json -Depth 8
         Write-Utf8File -Path (Join-Path $pluginDir 'hooks.json') -Content ($hooksJson + "`n")
-
-        $rulesPath = Join-Path $rulesDir 'AGENTS.md'
-        try {
-            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/$Repo/$tag/clients/antigravity/rules/AGENTS.md" -OutFile $rulesPath
-        } catch {
-            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/$Repo/main/clients/antigravity/rules/AGENTS.md" -OutFile $rulesPath
-        }
 
         if ($Url) {
             $serverCfg = [ordered]@{ url = ($Url.TrimEnd('/') + '/mcp') }

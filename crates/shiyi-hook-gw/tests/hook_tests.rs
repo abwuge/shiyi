@@ -18,6 +18,7 @@ fn run_hook(
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_shiyi-hook"));
     cmd.args(extra_args)
         .arg(event)
+        .env("HOME", db.parent().unwrap())
         .env("SHIYI_DB", db)
         .env_remove("SHIYI_URL")
         .env_remove("SHIYI_TOKEN")
@@ -89,6 +90,7 @@ fn antigravity_hooks_inject_boot_block_tool_and_relay_post_tool_diagnostics() {
     let boot_msg = boot["injectSteps"][0]["systemMessage"]["systemMessage"]
         .as_str()
         .unwrap();
+    assert!(boot_msg.contains("# Shiyi (拾遗) Memory Guidelines"));
     assert!(boot_msg.contains("MITNC-1.0"));
 
     // 2. PreToolUse denies mandatory_block match and allows benign command.
@@ -243,11 +245,30 @@ fn codex_hooks_emit_hook_specific_output_for_boot_prompt_block_and_error() {
         &[],
     );
     assert_eq!(boot["hookSpecificOutput"]["hookEventName"], "SessionStart");
+    let codex_boot = boot["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(codex_boot.contains("# Shiyi (拾遗) Memory Guidelines"));
+    assert!(codex_boot.contains("MITNC-1.0"));
+
+    // Empty database still injects the startup memory guidelines.
+    let empty_boot = run_hook(
+        &dir.path().join("empty.db"),
+        &["--host", "codex"],
+        "SessionStart",
+        &json!({
+            "session_id": "codex-empty-1",
+            "cwd": "/tmp/shiyi",
+            "hook_event_name": "SessionStart",
+            "source": "startup"
+        }),
+        &[],
+    );
     assert!(
-        boot["hookSpecificOutput"]["additionalContext"]
+        empty_boot["hookSpecificOutput"]["additionalContext"]
             .as_str()
             .unwrap()
-            .contains("MITNC-1.0")
+            .contains("# Shiyi (拾遗) Memory Guidelines")
     );
 
     let denied = run_hook(
