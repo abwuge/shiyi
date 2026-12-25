@@ -28,7 +28,7 @@ use shiyi_proto::{
     redact_secrets,
 };
 #[cfg(not(feature = "local"))]
-use shiyi_proto::{VERSION, VERSION_HEADER};
+use shiyi_proto::{TRANSPORT_HEADER, VERSION, VERSION_HEADER};
 #[cfg(not(feature = "local"))]
 use url::Url;
 use uuid::Uuid;
@@ -175,7 +175,6 @@ impl Backend {
                 cfg.embedding.clone(),
                 cfg.invocation_log_retention_days,
                 long_lived,
-                "shiyi local: ",
             )?;
             Ok(Self {
                 engine: rt.engine,
@@ -197,12 +196,14 @@ impl Backend {
     async fn send_mcp(
         &self,
         body: &Value,
+        transport: &str,
         timeout: Option<Duration>,
     ) -> Result<(u16, Option<Value>), String> {
         let mut req = self
             .http
             .post(format!("{}/mcp", self.url))
             .header("Accept", "application/json, text/event-stream")
+            .header(TRANSPORT_HEADER, transport)
             .json(body);
         if let Some(t) = timeout {
             req = req.timeout(t);
@@ -253,7 +254,11 @@ impl Backend {
                 "params": { "name": "memory_resolve", "arguments": { "context": ctx, "event": event } }
             });
             let (status, val) = self
-                .send_mcp(&rpc, Some(Duration::from_millis(self.resolve_timeout_ms)))
+                .send_mcp(
+                    &rpc,
+                    "hook",
+                    Some(Duration::from_millis(self.resolve_timeout_ms)),
+                )
                 .await?;
             if status == 401 {
                 return Err("remote server returned HTTP 401".into());
@@ -323,7 +328,7 @@ impl Backend {
                 redact_json(args);
             }
             let id = body.get("id").cloned();
-            let mut res = self.send_mcp(&body, None).await;
+            let mut res = self.send_mcp(&body, "mcp", None).await;
             if matches!(res, Ok((401, _))) {
                 let fresh = reload();
                 if let Some(new_url) = fresh.url
@@ -331,7 +336,7 @@ impl Backend {
                     && let Ok(new_http) = build_http(&new_url)
                 {
                     (self.http, self.url, self.token) = (new_http, new_url, fresh.token);
-                    res = self.send_mcp(&body, None).await;
+                    res = self.send_mcp(&body, "mcp", None).await;
                 }
             }
             let fail = |msg: String| {
@@ -356,9 +361,9 @@ impl Backend {
             dispatch_mcp(
                 self.engine.clone(),
                 self.invocations.clone(),
+                "mcp",
                 "local-stdio".into(),
                 None,
-                "shiyi local: ",
                 body,
             )
             .await

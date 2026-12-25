@@ -23,7 +23,6 @@ pub fn open_runtime(
     embedding: Option<EmbeddingConfig>,
     retention_days: u64,
     long_lived: bool,
-    log_prefix: &'static str,
 ) -> std::result::Result<LocalRuntime, String> {
     let mut engine =
         MemoryEngine::open(db_path).map_err(|e| format!("open db {}: {e}", db_path.display()))?;
@@ -38,7 +37,7 @@ pub fn open_runtime(
     };
     let engine = Arc::new(engine);
     if long_lived && let Some(model) = embedding_model.clone() {
-        spawn_backfill(engine.clone(), model, log_prefix);
+        spawn_backfill(engine.clone(), model);
     }
     let invocations = (retention_days > 0)
         .then(|| {
@@ -57,20 +56,21 @@ pub fn open_runtime(
 pub async fn dispatch_mcp(
     engine: Arc<MemoryEngine>,
     invocations: Option<Arc<InvocationLogger>>,
+    transport: &'static str,
     caller_id: String,
     oauth_scope: Option<&'static str>,
-    log_prefix: &'static str,
     body: Value,
 ) -> std::result::Result<Option<Value>, String> {
     if let Some(model) = engine.embedder_model().map(str::to_string)
         && body.pointer("/params/name").and_then(Value::as_str) == Some("memory_maintain")
     {
-        spawn_backfill(engine.clone(), model, log_prefix);
+        spawn_backfill(engine.clone(), model);
     }
     tokio::task::spawn_blocking(move || {
         handle_mcp_request(
             &engine,
             invocations.as_deref(),
+            transport,
             &caller_id,
             oauth_scope,
             body,
@@ -80,14 +80,14 @@ pub async fn dispatch_mcp(
     .map_err(|e| e.to_string())
 }
 
-pub fn spawn_backfill(engine: Arc<MemoryEngine>, model: String, prefix: &'static str) {
+pub fn spawn_backfill(engine: Arc<MemoryEngine>, model: String) {
     tokio::spawn(async move {
         match tokio::task::spawn_blocking(move || engine.backfill_embeddings(25)).await {
             Ok(Ok(n)) if n > 0 => {
-                eprintln!("{prefix}embedding backfill indexed {n} claims (model={model})")
+                eprintln!("embedding backfill indexed {n} claims (model={model})")
             }
-            Ok(Err(e)) => eprintln!("{prefix}embedding backfill failed (model={model}): {e}"),
-            Err(e) => eprintln!("{prefix}embedding backfill task error: {e}"),
+            Ok(Err(e)) => eprintln!("embedding backfill failed (model={model}): {e}"),
+            Err(e) => eprintln!("embedding backfill task error: {e}"),
             _ => {}
         }
     });

@@ -6,7 +6,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, Request, State},
-    http::{HeaderName, HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -14,7 +14,7 @@ use axum::{
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use shiyi_engine::{
-    MemoryEngine, VERSION, VERSION_HEADER,
+    MemoryEngine, TRANSPORT_HEADER, VERSION, VERSION_HEADER,
     embed::EmbeddingConfig,
     runtime::{dispatch_mcp, open_runtime},
     telemetry::InvocationLogger,
@@ -119,7 +119,6 @@ async fn serve(a: ServeArgs) {
         embedding,
         a.invocation_log_retention_days,
         true,
-        "",
     )
     .expect("open shiyid runtime");
     let oauth = match (non_empty(a.public_base_url), non_empty(a.oauth_password)) {
@@ -199,14 +198,19 @@ async fn healthz(State(s): State<Arc<AppState>>) -> Json<Value> {
 async fn mcp_post(
     State(s): State<Arc<AppState>>,
     Extension(c): Extension<CallerIdentity>,
+    headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
+    let transport = match headers.get(TRANSPORT_HEADER).and_then(|v| v.to_str().ok()) {
+        Some("hook") => "hook",
+        _ => "mcp",
+    };
     match dispatch_mcp(
         s.engine.clone(),
         s.invocations.clone(),
+        transport,
         c.caller_id,
         s.oauth_enabled.then_some(OAUTH_SCOPE),
-        "",
         body,
     )
     .await

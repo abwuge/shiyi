@@ -10,6 +10,7 @@ pub const VERSION: &str = match option_env!("SHIYI_VERSION") {
     _ => env!("CARGO_PKG_VERSION"),
 };
 pub const VERSION_HEADER: &str = "x-shiyi-version";
+pub const TRANSPORT_HEADER: &str = "x-shiyi-transport";
 pub const DEFAULT_NAMESPACE: &str = "default";
 pub const DEFAULT_TOTAL_TOKEN_BUDGET: usize = 1200;
 

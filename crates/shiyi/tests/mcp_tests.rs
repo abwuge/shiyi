@@ -90,11 +90,21 @@ async fn remote_config_stdio_reload_resolve_and_version_check() {
                         if body.to_string().contains("secretvalue99887766") {
                             return (StatusCode::BAD_REQUEST, "unredacted secret").into_response();
                         }
-                        let resp =
-                            match handle_mcp_request(&eng, None, "api-admin", None, body.clone()) {
-                                Some(v) => Json(v).into_response(),
-                                None => StatusCode::ACCEPTED.into_response(),
-                            };
+                        let transport = headers
+                            .get(shiyi_proto::TRANSPORT_HEADER)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("mcp");
+                        let resp = match handle_mcp_request(
+                            &eng,
+                            None,
+                            transport,
+                            "api-admin",
+                            None,
+                            body.clone(),
+                        ) {
+                            Some(v) => Json(v).into_response(),
+                            None => StatusCode::ACCEPTED.into_response(),
+                        };
                         if body.get("method").and_then(Value::as_str) == Some("ping") {
                             *tok.lock().unwrap() = "tok-v2".to_string();
                             fs::write(&rot_env, "SHIYI_TOKEN=tok-v2\n").unwrap();

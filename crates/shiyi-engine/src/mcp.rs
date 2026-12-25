@@ -61,6 +61,7 @@ fn fill_resolve_record(
 pub fn handle_mcp_request(
     engine: &MemoryEngine,
     invocations: Option<&InvocationLogger>,
+    transport: &str,
     caller_id: &str,
     oauth_scope: Option<&str>,
     body: Value,
@@ -80,7 +81,7 @@ pub fn handle_mcp_request(
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_definitions(oauth_scope) })),
-        "tools/call" => handle_tool_call(engine, invocations, caller_id, &params),
+        "tools/call" => handle_tool_call(engine, invocations, transport, caller_id, &params),
         _ => Err((-32601, format!("method not found: {method}"))),
     };
     Some(match result {
@@ -145,6 +146,7 @@ fn parse_ctx(args: &Value) -> Result<ResolveContext, ToolErr> {
 fn handle_tool_call(
     engine: &MemoryEngine,
     invocations: Option<&InvocationLogger>,
+    transport: &str,
     caller_id: &str,
     params: &Value,
 ) -> Result<Value, (i64, String)> {
@@ -166,7 +168,7 @@ fn handle_tool_call(
         .unwrap_or(DEFAULT_NAMESPACE)
         .to_string();
     let mut rec = InvocationRecord {
-        transport: "mcp".into(),
+        transport: transport.into(),
         operation: name.into(),
         caller_id: caller_id.into(),
         namespace: ns.clone(),

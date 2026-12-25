@@ -367,17 +367,28 @@ async fn mcp_tools_propose_undo_and_invocation_telemetry_work_end_to_end() {
         1
     );
 
-    // 2. MCP resolve redacts secrets; invalid MCP call logs -32602 error.
-    let res_resp = mcp_call(&srv, API_TOKEN, json!({
-        "jsonrpc": "2.0", "id": 5, "method": "tools/call",
-        "params": {
-            "name": "memory_resolve",
-            "arguments": {
-                "context": { "scope": { "namespace": "default", "project": "shiyi", "agent": "antigravity" } },
-                "event": { "kind": "user_message", "text": "check token sk-proj-abcdefghijklmnopqrstuvwxyz123456" }
+    // 2. MCP resolve with hook transport header redacts secrets; invalid MCP call logs -32602 error.
+    let res_resp: Value = srv
+        .http
+        .post(format!("{}/mcp", srv.base_url))
+        .bearer_auth(API_TOKEN)
+        .header(shiyi_engine::TRANSPORT_HEADER, "hook")
+        .json(&json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": {
+                "name": "memory_resolve",
+                "arguments": {
+                    "context": { "scope": { "namespace": "default", "project": "shiyi", "agent": "antigravity" } },
+                    "event": { "kind": "user_message", "text": "check token sk-proj-abcdefghijklmnopqrstuvwxyz123456" }
+                }
             }
-        }
-    })).await;
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(res_resp["result"]["isError"], false);
     assert!(res_resp["result"]["structuredContent"]["event_id"].is_string());
 
@@ -387,7 +398,21 @@ async fn mcp_tools_propose_undo_and_invocation_telemetry_work_end_to_end() {
     })).await;
     assert_eq!(bad_mcp["error"]["code"], -32602);
 
-    // 3. Inspect invocation logs and stats via MCP memory_invocations.
+    // 3. Inspect invocation logs (including transport="hook") and stats via MCP memory_invocations.
+    let hook_inv = mcp_call(&srv, API_TOKEN, json!({
+        "jsonrpc": "2.0", "id": 70, "method": "tools/call",
+        "params": { "name": "memory_invocations", "arguments": { "mode": "recent", "transport": "hook", "limit": 10 } }
+    })).await;
+    let hook_entries = hook_inv["result"]["structuredContent"]["entries"]
+        .as_array()
+        .unwrap();
+    assert_eq!(hook_entries.len(), 1);
+    assert_eq!(hook_entries[0]["transport"], "hook");
+    let qtext = hook_entries[0]["query_text"].as_str().unwrap();
+    assert!(
+        !qtext.contains("abcdefghijklmnopqrstuvwxyz") && qtext.contains("[REDACTED:OPENAI_KEY]")
+    );
+
     let inv_list = mcp_call(&srv, API_TOKEN, json!({
         "jsonrpc": "2.0", "id": 7, "method": "tools/call",
         "params": { "name": "memory_invocations", "arguments": { "mode": "recent", "limit": 20 } }
@@ -397,15 +422,6 @@ async fn mcp_tools_propose_undo_and_invocation_telemetry_work_end_to_end() {
         .as_array()
         .unwrap();
     assert!(entries.len() >= 4);
-    let qtext = entries
-        .iter()
-        .find(|e| e["operation"] == "memory_resolve")
-        .unwrap()["query_text"]
-        .as_str()
-        .unwrap();
-    assert!(
-        !qtext.contains("abcdefghijklmnopqrstuvwxyz") && qtext.contains("[REDACTED:OPENAI_KEY]")
-    );
 
     let mcp_stats = mcp_call(&srv, API_TOKEN, json!({
         "jsonrpc": "2.0", "id": 8, "method": "tools/call",
