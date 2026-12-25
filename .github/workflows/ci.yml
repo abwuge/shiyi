@@ -44,14 +44,16 @@ jobs:
       - uses: actions/checkout@v4
       - name: Lint install and release scripts
         run: |
-          shellcheck scripts/install.sh
+          shellcheck scripts/install.sh migrations/*/migrate.sh
           python3 -m py_compile .github/scripts/release_notes.py scripts/check_loc.py
           pwsh -NoProfile -Command '
-            $errors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile("scripts/install.ps1", [ref]$null, [ref]$errors)
-            if ($errors -and $errors.Count -gt 0) {
-              $errors | ForEach-Object { Write-Error $_.ToString() }
-              exit 1
+            foreach ($f in @("scripts/install.ps1") + (Get-ChildItem migrations -Recurse -Filter migrate.ps1 | ForEach-Object { $_.FullName })) {
+              $errors = $null
+              [void][System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$null, [ref]$errors)
+              if ($errors -and $errors.Count -gt 0) {
+                $errors | ForEach-Object { Write-Error "$f: $_" }
+                exit 1
+              }
             }
           '
 

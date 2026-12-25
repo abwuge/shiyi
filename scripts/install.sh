@@ -64,6 +64,170 @@ sh_single_quote_escape() {
   printf '%s' "$1" | sed "s/'/'\\\\''/g"
 }
 
+normalize_ver() {
+  v="${1#v}"
+  printf '%s' "${v%%-*}"
+}
+
+ver_lt() {
+  a="$(normalize_ver "$1")"
+  b="$(normalize_ver "$2")"
+  awk -v a="$a" -v b="$b" 'BEGIN {
+    na = split(a, pa, ".")
+    nb = split(b, pb, ".")
+    n = (na > nb ? na : nb)
+    for (i = 1; i <= n; i++) {
+      va = (i <= na ? pa[i] + 0 : 0)
+      vb = (i <= nb ? pb[i] + 0 : 0)
+      if (va < vb) exit 0
+      if (va > vb) exit 1
+    }
+    exit 1
+  }'
+}
+
+ver_ge() {
+  ! ver_lt "$1" "$2"
+}
+
+detect_installed_version() {
+  if [ -x "${BIN_DIR}/shiyi" ]; then
+    v="$("${BIN_DIR}/shiyi" --version 2>/dev/null | awk '{print $2}' | head -n 1 || true)"
+    v="${v#v}"
+    if [ -n "$v" ] && [ "$v" != "0.0.0-dev" ]; then
+      printf '%s' "$v"
+      return 0
+    fi
+  fi
+  ver_file="${CONFIG_DIR}/installed-version"
+  if [ -f "$ver_file" ]; then
+    v="$(tr -d ' \t\r\n' < "$ver_file")"
+    v="${v#v}"
+    if [ -n "$v" ]; then
+      printf '%s' "$v"
+      return 0
+    fi
+  fi
+  return 0
+}
+
+record_installed_version() {
+  ver="$(normalize_ver "$1")"
+  [ -n "$ver" ] || return 0
+  mkdir -p "$CONFIG_DIR"
+  printf '%s\n' "$ver" > "${CONFIG_DIR}/installed-version"
+}
+
+resolve_local_migrations_dir() {
+  if [ -n "${SHIYI_MIGRATIONS_DIR:-}" ] && [ -f "${SHIYI_MIGRATIONS_DIR}/manifest.txt" ]; then
+    printf '%s' "$SHIYI_MIGRATIONS_DIR"
+    return 0
+  fi
+  if [ -f "$0" ]; then
+    script_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+    if [ -f "${script_dir}/../migrations/manifest.txt" ]; then
+      printf '%s' "${script_dir}/../migrations"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+fetch_migration_file() {
+  tag="$1"
+  rel_path="$2"
+  dest="$3"
+  local_dir="$(resolve_local_migrations_dir || true)"
+  if [ -n "$local_dir" ] && [ -f "${local_dir}/${rel_path}" ]; then
+    cp "${local_dir}/${rel_path}" "$dest"
+    return 0
+  fi
+  ref="${SHIYI_REF:-$tag}"
+  curl -fsSL "https://raw.githubusercontent.com/${REPO}/${ref}/migrations/${rel_path}" -o "$dest" 2>/dev/null
+}
+
+relay_to_stop() {
+  stop_tag="$1"
+  hop_depth="${SHIYI_HOP_DEPTH:-0}"
+  if [ "$hop_depth" -ge 10 ]; then
+    die "Upgrade stop hop limit exceeded while relaying to ${stop_tag}"
+  fi
+  next_depth="$((hop_depth + 1))"
+  printf 'Upgrading through required stop %s before continuing...\n' "$stop_tag"
+  if [ -n "${SHIYI_RELAY_SCRIPT:-}" ]; then
+    SHIYI_REPO="$REPO" \
+    SHIYI_BIN_DIR="$BIN_DIR" \
+    SHIYI_CONFIG_DIR="$CONFIG_DIR" \
+    SHIYI_LIBC="$LIBC" \
+    SHIYI_HOP_DEPTH="$next_depth" \
+    SHIYI_SKIP_PATH_NOTE=1 \
+      sh "$SHIYI_RELAY_SCRIPT" --version "$stop_tag"
+    return 0
+  fi
+  stop_script="${TMP_DIR}/install-${stop_tag}.sh"
+  curl -fsSL "https://raw.githubusercontent.com/${REPO}/${stop_tag}/scripts/install.sh" -o "$stop_script" \
+    || die "Failed to download installer for upgrade stop ${stop_tag}"
+  SHIYI_REPO="$REPO" \
+  SHIYI_BIN_DIR="$BIN_DIR" \
+  SHIYI_CONFIG_DIR="$CONFIG_DIR" \
+  SHIYI_LIBC="$LIBC" \
+  SHIYI_HOP_DEPTH="$next_depth" \
+  SHIYI_SKIP_PATH_NOTE=1 \
+    sh "$stop_script" --version "$stop_tag"
+}
+
+run_upgrade_stops() {
+  manifest="$1"
+  from_ver="$2"
+  to_ver="$3"
+  [ -f "$manifest" ] || return 0
+  while read -r kind a b _rest; do
+    case "$kind" in
+      ''|'#'*) continue ;;
+      stop)
+        epoch_ver="$a"
+        stop_tag="$b"
+        stop_ver="$(normalize_ver "$stop_tag")"
+        if ver_lt "$from_ver" "$stop_ver" && ver_ge "$to_ver" "$epoch_ver"; then
+          relay_to_stop "$stop_tag"
+          from_ver="$(detect_installed_version)"
+          if [ -z "$from_ver" ] || ver_lt "$from_ver" "$stop_ver"; then
+            die "Upgrade stop ${stop_tag} did not advance installed version (current: ${from_ver:-unknown})"
+          fi
+        fi
+        ;;
+    esac
+  done < "$manifest"
+}
+
+run_migrations() {
+  manifest="$1"
+  tag="$2"
+  from_ver="$3"
+  to_ver="$4"
+  [ -f "$manifest" ] || return 0
+  while read -r kind mig_ver _rest; do
+    case "$kind" in
+      ''|'#'*) continue ;;
+      migrate)
+        if ver_lt "$from_ver" "$mig_ver" && ver_ge "$to_ver" "$mig_ver"; then
+          mig_script="${TMP_DIR}/migrate-${mig_ver}.sh"
+          if fetch_migration_file "$tag" "${mig_ver}/migrate.sh" "$mig_script"; then
+            printf 'Running compatibility migration %s (%s -> %s)...\n' "$mig_ver" "$from_ver" "$to_ver"
+            SHIYI_BIN_DIR="$BIN_DIR" \
+            SHIYI_CONFIG_DIR="$CONFIG_DIR" \
+            SHIYI_FROM_VERSION="$from_ver" \
+            SHIYI_TO_VERSION="$to_ver" \
+              sh "$mig_script"
+          else
+            die "Migration script migrations/${mig_ver}/migrate.sh not found for ${tag}"
+          fi
+        fi
+        ;;
+    esac
+  done < "$manifest"
+}
+
 read_json_string() {
   file="$1"
   key="$2"
@@ -502,7 +666,7 @@ configure_codex() {
   hooks_path="${codex_dir}/hooks.json"
   shiyi_bin="$(json_escape "${BIN_DIR}/shiyi")"
 
-  if [ -f "$hooks_path" ] && [ "$FORCE" -ne 1 ] && ! grep -qE 'shiyi-hook|shiyi hook' "$hooks_path"; then
+  if [ -f "$hooks_path" ] && [ "$FORCE" -ne 1 ] && ! grep -q 'shiyi hook' "$hooks_path"; then
     printf 'Skipped %s because it already exists without Shiyi hooks (pass --force to overwrite).\n' "$hooks_path" >&2
   else
     cat > "$hooks_path" <<EOF
@@ -675,7 +839,24 @@ main() {
 
   target="$(detect_target)"
   tag="$(resolve_version)"
+  target_ver="$(normalize_ver "$tag")"
+  installed_ver="$(detect_installed_version)"
+
+  manifest_path=""
+  if [ -n "$installed_ver" ] && ver_lt "$installed_ver" "$target_ver"; then
+    if fetch_migration_file "$tag" "manifest.txt" "${TMP_DIR}/manifest.txt"; then
+      manifest_path="${TMP_DIR}/manifest.txt"
+      run_upgrade_stops "$manifest_path" "$installed_ver" "$target_ver"
+      installed_ver="$(detect_installed_version)"
+    fi
+  fi
+
   install_binaries "$tag" "$target"
+
+  if [ -n "$manifest_path" ] && [ -n "$installed_ver" ] && ver_lt "$installed_ver" "$target_ver"; then
+    run_migrations "$manifest_path" "$tag" "$installed_ver" "$target_ver"
+  fi
+
   load_saved_client_config
   write_client_config
 
@@ -688,7 +869,11 @@ main() {
     init_server_env
   fi
 
-  check_path
+  record_installed_version "$target_ver"
+
+  if [ "${SHIYI_SKIP_PATH_NOTE:-0}" != "1" ]; then
+    check_path
+  fi
 }
 
 main "$@"

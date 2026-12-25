@@ -57,6 +57,155 @@ function Verify-Checksum {
     }
 }
 
+function Normalize-Version {
+    param([string]$Ver)
+    $v = ($Ver -replace '^v', '')
+    $v = ($v -split '-', 2)[0]
+    return $v.Trim()
+}
+
+function Compare-SemVer {
+    param([string]$A, [string]$B)
+    $pa = (Normalize-Version $A).Split('.')
+    $pb = (Normalize-Version $B).Split('.')
+    $n = [Math]::Max($pa.Length, $pb.Length)
+    for ($i = 0; $i -lt $n; $i++) {
+        $va = if ($i -lt $pa.Length -and $pa[$i] -match '^\d+$') { [int]$pa[$i] } else { 0 }
+        $vb = if ($i -lt $pb.Length -and $pb[$i] -match '^\d+$') { [int]$pb[$i] } else { 0 }
+        if ($va -lt $vb) { return -1 }
+        if ($va -gt $vb) { return 1 }
+    }
+    return 0
+}
+
+function Detect-InstalledVersion {
+    $shiyiExe = Join-Path $BinDir 'shiyi.exe'
+    if (Test-Path $shiyiExe) {
+        try {
+            $out = (& $shiyiExe --version 2>$null | Select-Object -First 1)
+            if ($out -and ($out -match '^\S+\s+v?(\S+)')) {
+                $v = $Matches[1]
+                if ($v -and $v -ne '0.0.0-dev') { return $v }
+            }
+        } catch {}
+    }
+    $verFile = Join-Path $ConfigDir 'installed-version'
+    if (Test-Path $verFile) {
+        $v = (Get-Content -Path $verFile -Raw).Trim() -replace '^v', ''
+        if ($v) { return $v }
+    }
+    return ''
+}
+
+function Record-InstalledVersion {
+    param([string]$Ver)
+    $clean = Normalize-Version $Ver
+    if ($clean) {
+        Write-Utf8File -Path (Join-Path $ConfigDir 'installed-version') -Content ($clean + "`n")
+    }
+}
+
+function Fetch-MigrationFile {
+    param([string]$Tag, [string]$RelPath, [string]$Dest)
+    $localDir = ''
+    if ($env:SHIYI_MIGRATIONS_DIR -and (Test-Path (Join-Path $env:SHIYI_MIGRATIONS_DIR 'manifest.txt'))) {
+        $localDir = $env:SHIYI_MIGRATIONS_DIR
+    } elseif ($PSScriptRoot) {
+        $cand = Join-Path (Split-Path -Parent $PSScriptRoot) 'migrations'
+        if (Test-Path (Join-Path $cand 'manifest.txt')) { $localDir = $cand }
+    }
+    if ($localDir) {
+        $src = Join-Path $localDir $RelPath
+        if (Test-Path $src) {
+            Copy-Item -Path $src -Destination $Dest -Force
+            return $true
+        }
+    }
+    $ref = if ($env:SHIYI_REF) { $env:SHIYI_REF } else { $Tag }
+    try {
+        Invoke-WebRequest -Uri "https://raw.githubusercontent.com/$Repo/$ref/migrations/$RelPath" -OutFile $Dest -UseBasicParsing
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Invoke-UpgradeStop {
+    param([string]$StopTag, [string]$TmpDir)
+    $hopDepth = if ($env:SHIYI_HOP_DEPTH -match '^\d+$') { [int]$env:SHIYI_HOP_DEPTH } else { 0 }
+    if ($hopDepth -ge 10) {
+        throw "Upgrade stop hop limit exceeded while relaying to $StopTag"
+    }
+    Write-Host "Upgrading through required stop $StopTag before continuing..."
+    $stopScript = if ($env:SHIYI_RELAY_SCRIPT) {
+        $env:SHIYI_RELAY_SCRIPT
+    } else {
+        $dest = Join-Path $TmpDir "install-$StopTag.ps1"
+        Invoke-WebRequest -Uri "https://raw.githubusercontent.com/$Repo/$StopTag/scripts/install.ps1" -OutFile $dest -UseBasicParsing
+        $dest
+    }
+    $prevDepth = $env:SHIYI_HOP_DEPTH
+    $prevBin = $env:SHIYI_BIN_DIR
+    $prevCfg = $env:SHIYI_CONFIG_DIR
+    try {
+        $env:SHIYI_HOP_DEPTH = [string]($hopDepth + 1)
+        $env:SHIYI_BIN_DIR = $BinDir
+        $env:SHIYI_CONFIG_DIR = $ConfigDir
+        & $stopScript -Version $StopTag
+    } finally {
+        $env:SHIYI_HOP_DEPTH = $prevDepth
+        $env:SHIYI_BIN_DIR = $prevBin
+        $env:SHIYI_CONFIG_DIR = $prevCfg
+    }
+}
+
+function Invoke-UpgradeStops {
+    param([string]$ManifestPath, [string]$FromVer, [string]$ToVer, [string]$TmpDir)
+    if (-not (Test-Path $ManifestPath)) { return }
+    foreach ($line in Get-Content -Path $ManifestPath) {
+        $t = $line.Trim()
+        if (-not $t -or $t.StartsWith('#')) { continue }
+        $parts = $t -split '\s+'
+        if ($parts[0] -eq 'stop' -and $parts.Length -ge 3) {
+            $epochVer = $parts[1]
+            $stopTag = $parts[2]
+            $stopVer = Normalize-Version $stopTag
+            if ((Compare-SemVer $FromVer $stopVer) -lt 0 -and (Compare-SemVer $ToVer $epochVer) -ge 0) {
+                Invoke-UpgradeStop -StopTag $stopTag -TmpDir $TmpDir
+                $FromVer = Detect-InstalledVersion
+                if (-not $FromVer -or (Compare-SemVer $FromVer $stopVer) -lt 0) {
+                    throw "Upgrade stop $stopTag did not advance installed version (current: $FromVer)"
+                }
+            }
+        }
+    }
+}
+
+function Invoke-Migrations {
+    param([string]$ManifestPath, [string]$Tag, [string]$FromVer, [string]$ToVer, [string]$TmpDir)
+    if (-not (Test-Path $ManifestPath)) { return }
+    foreach ($line in Get-Content -Path $ManifestPath) {
+        $t = $line.Trim()
+        if (-not $t -or $t.StartsWith('#')) { continue }
+        $parts = $t -split '\s+'
+        if ($parts[0] -eq 'migrate' -and $parts.Length -ge 2) {
+            $migVer = $parts[1]
+            if ((Compare-SemVer $FromVer $migVer) -lt 0 -and (Compare-SemVer $ToVer $migVer) -ge 0) {
+                $migScript = Join-Path $TmpDir "migrate-$migVer.ps1"
+                if (-not (Fetch-MigrationFile -Tag $Tag -RelPath "$migVer/migrate.ps1" -Dest $migScript)) {
+                    throw "Migration script migrations/$migVer/migrate.ps1 not found for $Tag"
+                }
+                Write-Host "Running compatibility migration $migVer ($FromVer -> $ToVer)..."
+                $env:SHIYI_BIN_DIR = $BinDir
+                $env:SHIYI_CONFIG_DIR = $ConfigDir
+                $env:SHIYI_FROM_VERSION = $FromVer
+                $env:SHIYI_TO_VERSION = $ToVer
+                & $migScript
+            }
+        }
+    }
+}
+
 function Ensure-UserPath {
     param([string]$Dir)
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -82,53 +231,10 @@ if ($Local) {
     $Token = ''
 }
 
-$cfgPath = Join-Path $ConfigDir 'client.json'
-$cfgExists = Test-Path $cfgPath
-$savedUrl = ''
-$savedToken = ''
-$savedNamespace = ''
-$savedTimeoutMs = $null
-if ($cfgExists) {
-    try {
-        $savedCfg = Get-Content -Path $cfgPath -Raw | ConvertFrom-Json
-        if ($savedCfg.url) { $savedUrl = [string]$savedCfg.url }
-        if ($savedCfg.token) { $savedToken = [string]$savedCfg.token }
-        if ($savedCfg.namespace) { $savedNamespace = [string]$savedCfg.namespace }
-        if ($null -ne $savedCfg.resolve_timeout_ms) { $savedTimeoutMs = $savedCfg.resolve_timeout_ms }
-    } catch {
-        # Ignore malformed existing client.json
-    }
-}
-
-$reusedUrl = $false
-$reusedToken = $false
-if (-not $Local) {
-    if (-not $Url -and $savedUrl) {
-        $Url = $savedUrl
-        $reusedUrl = $true
-    }
-    $urlNorm = $Url.TrimEnd('/')
-    $savedUrlNorm = $savedUrl.TrimEnd('/')
-    if (-not $Token -and $savedToken -and $urlNorm) {
-        if ($urlNorm -eq $savedUrlNorm) {
-            $Token = $savedToken
-            $reusedToken = $true
-        } elseif ($savedUrlNorm) {
-            Write-Host "Note: Saved token in $cfgPath belongs to $savedUrlNorm; pass -Token for $urlNorm if required."
-        }
-    }
-    if (-not $PSBoundParameters.ContainsKey('Namespace') -and -not $env:SHIYI_NAMESPACE -and $savedNamespace) {
-        $Namespace = $savedNamespace
-    }
-    if ($reusedToken) {
-        Write-Host "Reusing saved token for $urlNorm from $cfgPath"
-    } elseif ($reusedUrl) {
-        Write-Host "Reusing saved server URL $urlNorm from $cfgPath"
-    }
-}
-
 $target = 'x86_64-pc-windows-msvc'
 $tag = Resolve-ShiyiVersion
+$targetVer = Normalize-Version $tag
+$installedVer = Detect-InstalledVersion
 $archiveName = "shiyi-$target.zip"
 $baseUrl = "https://github.com/$Repo/releases/download/$tag"
 
@@ -136,6 +242,16 @@ $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("shiyi-install-" + [Guid]
 New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
 
 try {
+    $manifestPath = ''
+    if ($installedVer -and (Compare-SemVer $installedVer $targetVer) -lt 0) {
+        $candManifest = Join-Path $tmpDir 'manifest.txt'
+        if (Fetch-MigrationFile -Tag $tag -RelPath 'manifest.txt' -Dest $candManifest) {
+            $manifestPath = $candManifest
+            Invoke-UpgradeStops -ManifestPath $manifestPath -FromVer $installedVer -ToVer $targetVer -TmpDir $tmpDir
+            $installedVer = Detect-InstalledVersion
+        }
+    }
+
     Write-Host "Downloading Shiyi $tag ($target)..."
     $archivePath = Join-Path $tmpDir $archiveName
     $sumsPath = Join-Path $tmpDir 'SHA256SUMS.txt'
@@ -156,6 +272,55 @@ try {
     }
     Write-Host "Installed shiyi.exe and shiyid.exe to $BinDir"
     Ensure-UserPath -Dir $BinDir
+
+    if ($manifestPath -and $installedVer -and (Compare-SemVer $installedVer $targetVer) -lt 0) {
+        Invoke-Migrations -ManifestPath $manifestPath -Tag $tag -FromVer $installedVer -ToVer $targetVer -TmpDir $tmpDir
+    }
+
+    $cfgPath = Join-Path $ConfigDir 'client.json'
+    $cfgExists = Test-Path $cfgPath
+    $savedUrl = ''
+    $savedToken = ''
+    $savedNamespace = ''
+    $savedTimeoutMs = $null
+    if ($cfgExists) {
+        try {
+            $savedCfg = Get-Content -Path $cfgPath -Raw | ConvertFrom-Json
+            if ($savedCfg.url) { $savedUrl = [string]$savedCfg.url }
+            if ($savedCfg.token) { $savedToken = [string]$savedCfg.token }
+            if ($savedCfg.namespace) { $savedNamespace = [string]$savedCfg.namespace }
+            if ($null -ne $savedCfg.resolve_timeout_ms) { $savedTimeoutMs = $savedCfg.resolve_timeout_ms }
+        } catch {
+            # Ignore malformed existing client.json
+        }
+    }
+
+    $reusedUrl = $false
+    $reusedToken = $false
+    if (-not $Local) {
+        if (-not $Url -and $savedUrl) {
+            $Url = $savedUrl
+            $reusedUrl = $true
+        }
+        $urlNorm = $Url.TrimEnd('/')
+        $savedUrlNorm = $savedUrl.TrimEnd('/')
+        if (-not $Token -and $savedToken -and $urlNorm) {
+            if ($urlNorm -eq $savedUrlNorm) {
+                $Token = $savedToken
+                $reusedToken = $true
+            } elseif ($savedUrlNorm) {
+                Write-Host "Note: Saved token in $cfgPath belongs to $savedUrlNorm; pass -Token for $urlNorm if required."
+            }
+        }
+        if (-not $PSBoundParameters.ContainsKey('Namespace') -and -not $env:SHIYI_NAMESPACE -and $savedNamespace) {
+            $Namespace = $savedNamespace
+        }
+        if ($reusedToken) {
+            Write-Host "Reusing saved token for $urlNorm from $cfgPath"
+        } elseif ($reusedUrl) {
+            Write-Host "Reusing saved server URL $urlNorm from $cfgPath"
+        }
+    }
 
     if ($Url) {
         $cleanUrl = $Url.TrimEnd('/')
@@ -224,7 +389,7 @@ try {
         New-Item -ItemType Directory -Path $codexDir -Force | Out-Null
         $hooksPath = Join-Path $codexDir 'hooks.json'
 
-        if ((Test-Path $hooksPath) -and -not $Force -and -not (Select-String -Path $hooksPath -Pattern 'shiyi-hook|shiyi hook' -Quiet)) {
+        if ((Test-Path $hooksPath) -and -not $Force -and -not (Select-String -Path $hooksPath -Pattern 'shiyi hook' -Quiet)) {
             Write-Warning "Skipped $hooksPath because it already exists without Shiyi hooks (pass -Force to overwrite)."
         } else {
             $codexHooks = [ordered]@{
@@ -278,6 +443,8 @@ $initOut
         }
         Write-Host "Run Docker: docker run -d --name shiyid --env-file `"$envPath`" -p 7420:7420 -v shiyi-data:/var/lib/shiyi ghcr.io/$Repo"
     }
+
+    Record-InstalledVersion -Ver $targetVer
 } finally {
     if (Test-Path $tmpDir) {
         Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
