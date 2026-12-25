@@ -24,7 +24,8 @@ use shiyi_core::{
     telemetry::InvocationLogger,
 };
 use shiyi_proto::{
-    ContextPlan, DEFAULT_TOTAL_TOKEN_BUDGET, ResolveContext, ResolveEvent, redact_secrets,
+    ContextPlan, DEFAULT_TOTAL_TOKEN_BUDGET, EventKind, ResolveContext, ResolveEvent,
+    redact_secrets,
 };
 #[cfg(not(feature = "local"))]
 use shiyi_proto::{VERSION, VERSION_HEADER};
@@ -296,7 +297,10 @@ impl Backend {
             .get_or_insert(lock(&self.ledger).last_change_seq);
         event.text = event.text.take().map(|t| redact_secrets(&t));
         let budget = ctx.total_token_budget.unwrap_or(DEFAULT_TOTAL_TOKEN_BUDGET);
-        let res = self.resolve_raw(ctx, &event).await;
+        let mut res = self.resolve_raw(ctx, &event).await;
+        if res.is_err() && event.kind == EventKind::Boot {
+            res = self.resolve_raw(ctx, &event).await;
+        }
         let mut ledger = lock(&self.ledger);
         let (plan, stale) = match res {
             Ok(plan) => (plan, false),

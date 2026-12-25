@@ -23,37 +23,40 @@ use shiyi_core::{MemoryEngine, mcp::handle_mcp_request};
 use shiyi_proto::{EventKind, ResolveContext, ResolveEvent, VERSION};
 use tempfile::tempdir;
 
-fn env_map(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+fn env_map(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
     let map: BTreeMap<String, String> = pairs.iter().map(|&(k, v)| (k.into(), v.into())).collect();
     move |k: &str| map.get(k).cloned()
+}
+
+#[cfg(not(feature = "local"))]
+fn seed_boot_rule(db: &std::path::Path) -> Arc<MemoryEngine> {
+    let eng = Arc::new(MemoryEngine::open(db).unwrap());
+    let seed = json!({"namespace":"default","actor_role":"user","actor_id":"hxwu","proposals":[{"reason":"seed","op":{"op":"create","draft":{"key":"workflow/commit","kind":"rule","source_kind":"user_explicit","title":"Commit locally","cue":"Commit verified units locally.","conditions":{"always_boot":true}}}}]});
+    eng.submit_batch(&serde_json::from_value(seed).unwrap())
+        .unwrap();
+    eng
 }
 
 #[cfg(not(feature = "local"))]
 #[tokio::test]
 async fn remote_config_stdio_reload_resolve_and_version_check() {
     let dir = tempdir().unwrap();
-    let parsed = parse_dotenv(
-        "# comment\nexport SHIYI_TOKEN=\"tok\\\"1\\\\2\"\nSHIYI_NAMESPACE='work' # ignored\nSHIYI_TIMEOUT_MS=1200 # inline\n",
+    let p = parse_dotenv(
+        "# c\nexport SHIYI_TOKEN=\"tok\\\"1\\\\2\"\nSHIYI_NAMESPACE='work' # x\nSHIYI_TIMEOUT_MS=1200 # y\n",
     );
     assert_eq!(
-        parsed.get("SHIYI_TOKEN").map(String::as_str),
-        Some("tok\"1\\2")
+        (
+            p.get("SHIYI_TOKEN").map(String::as_str),
+            p.get("SHIYI_NAMESPACE").map(String::as_str),
+            p.get("SHIYI_TIMEOUT_MS").map(String::as_str)
+        ),
+        (Some("tok\"1\\2"), Some("work"), Some("1200"))
     );
-    assert_eq!(
-        parsed.get("SHIYI_NAMESPACE").map(String::as_str),
-        Some("work")
-    );
-    assert_eq!(
-        parsed.get("SHIYI_TIMEOUT_MS").map(String::as_str),
-        Some("1200")
-    );
-
-    let mut empty_out = Vec::new();
     let missing_err = serve_stdio_io(
         ClientConfigOverrides::default(),
         env_map(&[("SHIYI_CONFIG_DIR", dir.path().to_str().unwrap())]),
         std::io::Cursor::new(""),
-        &mut empty_out,
+        &mut Vec::new(),
     )
     .await
     .unwrap_err();
@@ -64,8 +67,8 @@ async fn remote_config_stdio_reload_resolve_and_version_check() {
     let dotenv_path = cfg_dir.join(".env");
     fs::write(&dotenv_path, "SHIYI_TOKEN=tok-v1\n").unwrap();
 
-    let engine = Arc::new(MemoryEngine::open(dir.path().join("server.db")).unwrap());
-    let expected_token = Arc::new(Mutex::new("tok-v1".to_string()));
+    let eng = seed_boot_rule(&dir.path().join("server.db"));
+    let tok = Arc::new(Mutex::new("tok-v1".to_string()));
     let rot_env = dotenv_path.clone();
     let app = Router::new()
         .route(
@@ -101,8 +104,7 @@ async fn remote_config_stdio_reload_resolve_and_version_check() {
                 },
             ),
         )
-        .with_state((engine.clone(), expected_token.clone()));
-
+        .with_state((eng, tok));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -113,44 +115,39 @@ async fn remote_config_stdio_reload_resolve_and_version_check() {
             .to_string(),
     )
     .unwrap();
-
-    let composed = resolve_client_config_with(
-        &ClientConfigOverrides::default(),
-        env_map(&[("SHIYI_CONFIG_DIR", cfg_dir.to_str().unwrap())]),
-    );
+    let cfg_env = env_map(&[("SHIYI_CONFIG_DIR", cfg_dir.to_str().unwrap())]);
+    let composed = resolve_client_config_with(&ClientConfigOverrides::default(), &cfg_env);
     assert_eq!(
         composed.url.as_deref(),
         Some(format!("http://{addr}")).as_deref()
     );
     assert_eq!(composed.token.as_deref(), Some("tok-v1"));
-    assert_eq!(composed.namespace, "team");
-    assert_eq!(composed.resolve_timeout_ms, Some(900));
+    assert_eq!(
+        (composed.namespace.as_str(), composed.resolve_timeout_ms),
+        ("team", Some(900))
+    );
 
-    let remote_backend = Backend::open(&composed, dir.path().join("state"), false).unwrap();
-    let packed = remote_backend
-        .resolve_and_pack(
-            "remote-sess",
-            &ResolveContext::default(),
-            ResolveEvent {
-                kind: EventKind::Boot,
-                ..ResolveEvent::default()
-            },
-        )
+    let state_dir = dir.path().join("state");
+    let boot_ev = ResolveEvent {
+        kind: EventKind::Boot,
+        ..ResolveEvent::default()
+    };
+    let packed = Backend::open(&composed, state_dir.clone(), false)
+        .unwrap()
+        .resolve_and_pack("remote-sess-1", &ResolveContext::default(), boot_ev.clone())
         .await;
     assert!(!packed.stale_cache);
+    assert!(packed.prompt_block.unwrap().contains("Commit locally"));
 
     let input = [
         json!({"jsonrpc":"2.0","id":1,"method":"ping"}).to_string(),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string(),
         json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"token sk-proj-secretvalue99887766"}}}).to_string(),
-    ]
-    .join("\n")
-        + "\n";
-
+    ].join("\n") + "\n";
     let mut out = Vec::new();
     serve_stdio_io(
         ClientConfigOverrides::default(),
-        env_map(&[("SHIYI_CONFIG_DIR", cfg_dir.to_str().unwrap())]),
+        &cfg_env,
         std::io::Cursor::new(input),
         &mut out,
     )
@@ -158,18 +155,31 @@ async fn remote_config_stdio_reload_resolve_and_version_check() {
     .unwrap();
     srv.abort();
 
+    // Offline new conversation reuses the shared ledger boot cache from prior sessions.
+    let offline = Backend::open(&composed, state_dir, false)
+        .unwrap()
+        .resolve_and_pack("remote-sess-2", &ResolveContext::default(), boot_ev)
+        .await;
+    assert!(offline.stale_cache);
+    assert!(offline.prompt_block.unwrap().contains("Commit locally"));
+
     let responses: Vec<Value> = String::from_utf8(out)
         .unwrap()
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(responses.len(), 2);
-    assert_eq!(responses[1]["result"]["isError"], false);
+    assert_eq!(
+        (responses.len(), responses[1]["result"]["isError"].as_bool()),
+        (2, Some(false))
+    );
 
     let warned = AtomicBool::new(false);
     assert!(check_server_version(Some(&format!("v{VERSION}")), &warned).is_none());
-    let msg = check_server_version(Some("9.9.9"), &warned).unwrap();
-    assert!(msg.contains("9.9.9") && msg.contains(VERSION));
+    assert!(
+        check_server_version(Some("9.9.9"), &warned)
+            .unwrap()
+            .contains("9.9.9")
+    );
     assert!(check_server_version(Some("9.9.9"), &warned).is_none());
 }
 

@@ -1,7 +1,7 @@
 use std::{
     env,
     io::{self, Read},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use serde::Deserialize;
@@ -22,7 +22,6 @@ struct HookInput {
     conversation_id: String,
     #[serde(alias = "workspace_roots")]
     workspace_paths: Vec<String>,
-    artifact_directory_path: String,
     #[serde(alias = "prompt")]
     last_user_input: String,
     #[serde(alias = "hook_event_name")]
@@ -69,12 +68,7 @@ pub async fn run_hook(
         .filter(|s| !s.is_empty())
         .unwrap_or(input.hook_event_name.as_str());
     let cfg = load_client_config(overrides);
-    let state_dir = if !input.artifact_directory_path.is_empty() {
-        PathBuf::from(&input.artifact_directory_path).join("scratch/shiyi")
-    } else {
-        cfg.state_dir.clone()
-    };
-    let output = match Backend::open(&cfg, state_dir, false) {
+    let output = match Backend::open(&cfg, cfg.state_dir.clone(), false) {
         Ok(backend) => dispatch_event(&backend, &cfg.namespace, codex, event_name, &input).await,
         Err(e) => {
             eprintln!("shiyi hook: {e}");
@@ -235,11 +229,14 @@ async fn dispatch_event(
                 ..ResolveEvent::default()
             };
             let guide = SESSION_START_GUIDE.trim();
-            let text = backend
-                .resolve_and_pack(sid, &ctx, ev)
-                .await
-                .prompt_block
-                .map_or_else(|| guide.into(), |b| format!("{guide}\n\n{b}"));
+            let packed = backend.resolve_and_pack(sid, &ctx, ev).await;
+            let text = match packed.prompt_block {
+                Some(b) => format!("{guide}\n\n{b}"),
+                None if packed.stale_cache => format!(
+                    "{guide}\n\n[Shiyi warning] Failed to load boot rules and offline cache is empty; call memory_search to inspect standing rules."
+                ),
+                None => guide.into(),
+            };
             inject_json(codex, "SessionStart", text)
         }
         "PreInvocation" | "UserPromptSubmit" => {
