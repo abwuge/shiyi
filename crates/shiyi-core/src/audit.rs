@@ -6,7 +6,7 @@ use crate::{
     Claim, ClaimKind, ClaimStatus, DEFAULT_L0_TOKEN_BUDGET, DEFAULT_NAMESPACE, MemoryEngine,
     Result,
     retrieve::{CLAIM_SELECT_COLS, query_claims},
-    text::{estimate_tokens, now_ms},
+    text::{cosine_i8_pair, estimate_tokens, now_ms},
 };
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -221,23 +221,6 @@ fn weak_cue_reason(cue: &str) -> Option<&'static str> {
         Some("routing-only stub phrasing in cue")
     } else {
         None
-    }
-}
-
-fn cosine_i8_pair(a: &[u8], b: &[u8]) -> f32 {
-    if a.len() != b.len() || a.is_empty() {
-        return 0.0;
-    }
-    let (mut dot, mut na, mut nb) = (0i64, 0i64, 0i64);
-    for (&x, &y) in a.iter().zip(b) {
-        let (xi, yi) = (i64::from(x as i8), i64::from(y as i8));
-        (dot, na, nb) = (dot + xi * yi, na + xi * xi, nb + yi * yi);
-    }
-    let d = ((na as f64).sqrt() * (nb as f64).sqrt()) as f32;
-    if d > f32::EPSILON {
-        (dot as f32 / d).clamp(-1.0, 1.0)
-    } else {
-        0.0
     }
 }
 

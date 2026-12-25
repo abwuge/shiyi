@@ -22,37 +22,27 @@ use shiyi_core::{MemoryEngine, mcp::handle_mcp_request};
 use tempfile::tempdir;
 
 fn env_map(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-    let map: BTreeMap<String, String> = pairs
-        .iter()
-        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-        .collect();
+    let map: BTreeMap<String, String> = pairs.iter().map(|&(k, v)| (k.into(), v.into())).collect();
     move |k: &str| map.get(k).cloned()
 }
 
 type LineHook = Box<dyn FnOnce() + Send>;
-
-struct ScriptedLines {
-    lines: Vec<(String, Option<LineHook>)>,
-    idx: usize,
-}
-
+struct ScriptedLines(Vec<(String, Option<LineHook>)>, usize);
 impl Read for ScriptedLines {
-    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
         Ok(0)
     }
 }
-
 impl BufRead for ScriptedLines {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         Ok(&[])
     }
-    fn consume(&mut self, _amt: usize) {}
+    fn consume(&mut self, _: usize) {}
     fn read_line(&mut self, buf: &mut String) -> io::Result<usize> {
-        if self.idx >= self.lines.len() {
+        let Some((line, hook)) = self.0.get_mut(self.1) else {
             return Ok(0);
-        }
-        let (line, hook) = &mut self.lines[self.idx];
-        self.idx += 1;
+        };
+        self.1 += 1;
         if let Some(cb) = hook.take() {
             cb();
         }
@@ -246,9 +236,8 @@ async fn stdio_remote_forwards_bearer_token_and_hot_reloads_on_401() {
 
     let rot_tok = expected_token.clone();
     let rot_env = PathBuf::from(&dotenv_path);
-    let reader = ScriptedLines {
-        idx: 0,
-        lines: vec![
+    let reader = ScriptedLines(
+        vec![
             (
                 json!({"jsonrpc":"2.0","id":1,"method":"ping"}).to_string() + "\n",
                 None,
@@ -265,7 +254,8 @@ async fn stdio_remote_forwards_bearer_token_and_hot_reloads_on_401() {
                 })),
             ),
         ],
-    };
+        0,
+    );
 
     let mut out = Vec::new();
     serve_stdio_io(

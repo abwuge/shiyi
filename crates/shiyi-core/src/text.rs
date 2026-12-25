@@ -175,20 +175,34 @@ pub fn cosine_i8(query: &[f32], scale: f32, stored: &[u8]) -> f32 {
     if query.len() != stored.len() || query.is_empty() {
         return 0.0;
     }
-    let mut dot = 0.0f32;
-    let mut q_norm = 0.0f32;
-    let mut s_norm = 0.0f32;
-    for (&q, &b) in query.iter().zip(stored.iter()) {
+    let (mut dot, mut q_norm, mut s_norm) = (0.0f32, 0.0f32, 0.0f32);
+    for (&q, &b) in query.iter().zip(stored) {
         let s = (b as i8) as f32 * scale;
-        dot += q * s;
-        q_norm += q * q;
-        s_norm += s * s;
+        (dot, q_norm, s_norm) = (dot + q * s, q_norm + q * q, s_norm + s * s);
     }
     let denom = q_norm.sqrt() * s_norm.sqrt();
     if denom <= f32::EPSILON {
         0.0
     } else {
         (dot / denom).clamp(-1.0, 1.0)
+    }
+}
+
+/// Computes cosine similarity between two quantized `i8` vectors.
+pub fn cosine_i8_pair(a: &[u8], b: &[u8]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let (mut dot, mut na, mut nb) = (0i64, 0i64, 0i64);
+    for (&x, &y) in a.iter().zip(b) {
+        let (xi, yi) = (i64::from(x as i8), i64::from(y as i8));
+        (dot, na, nb) = (dot + xi * yi, na + xi * xi, nb + yi * yi);
+    }
+    let d = ((na as f64).sqrt() * (nb as f64).sqrt()) as f32;
+    if d > f32::EPSILON {
+        (dot as f32 / d).clamp(-1.0, 1.0)
+    } else {
+        0.0
     }
 }
 
