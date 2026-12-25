@@ -51,7 +51,7 @@ jobs:
               $errors = $null
               [void][System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$null, [ref]$errors)
               if ($errors -and $errors.Count -gt 0) {
-                $errors | ForEach-Object { Write-Error "$f: $_" }
+                $errors | ForEach-Object { Write-Error "${f}: $_" }
                 exit 1
               }
             }
