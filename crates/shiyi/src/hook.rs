@@ -2,17 +2,18 @@ use std::{
     env,
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use shiyi_core::{ContextAction, EventKind, MemoryEngine, ResolveContext, ResolveEvent, Scope};
+use shiyi_core::{ContextAction, EventKind, ResolveContext, ResolveEvent, Scope};
 
-use crate::{
-    client::{RemoteConfig, ShiyiClient},
-    config::{ClientConfigOverrides, home_shiyi_dir, load_client_config},
-};
+#[cfg(not(feature = "local"))]
+use crate::client::RemoteConfig;
+use crate::client::ShiyiClient;
+#[cfg(feature = "local")]
+use crate::client::open_local_runtime;
+use crate::config::{ClientConfigOverrides, home_shiyi_dir, load_client_config};
 
 const SESSION_START_GUIDE: &str = include_str!("../assets/session_start.md");
 
@@ -111,17 +112,26 @@ fn build_client(
 ) -> Option<(ShiyiClient, String)> {
     let cfg = load_client_config(overrides);
     let state_dir = default_state_dir(input);
-    if let Some(base) = cfg.url {
+    #[cfg(not(feature = "local"))]
+    {
+        let Some(base) = cfg.url else {
+            eprintln!("shiyi hook: remote server URL is not configured");
+            return None;
+        };
         let mut r = RemoteConfig::new(base, cfg.token, state_dir);
         if let Some(ms) = cfg.resolve_timeout_ms {
             r.resolve_timeout_ms = ms;
         }
-        return ShiyiClient::remote(r).ok().map(|c| (c, cfg.namespace));
+        ShiyiClient::remote(r).ok().map(|c| (c, cfg.namespace))
     }
-    Some((
-        ShiyiClient::local(Arc::new(MemoryEngine::open(cfg.db_path).ok()?), state_dir),
-        cfg.namespace,
-    ))
+    #[cfg(feature = "local")]
+    {
+        let (engine, invocations) = open_local_runtime(&cfg, false).ok()?;
+        Some((
+            ShiyiClient::local(engine, invocations, state_dir),
+            cfg.namespace,
+        ))
+    }
 }
 
 fn primary_workspace(input: &HookInput) -> Option<&str> {

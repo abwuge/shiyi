@@ -1,3 +1,5 @@
+#![cfg(feature = "local")]
+
 use std::sync::Arc;
 
 use shiyi::client::ShiyiClient;
@@ -44,7 +46,7 @@ async fn client_ledger_deduplicates_sessions_and_enforces_token_budget() {
         })
         .unwrap();
     let claim_id = batch.outcomes[0].claim_id.clone().unwrap();
-    let client = ShiyiClient::local(engine, dir.path().join("state"));
+    let client = ShiyiClient::local(engine, None, dir.path().join("state"));
 
     let ctx = ResolveContext::default();
     let first = client

@@ -1,3 +1,5 @@
+#![cfg(feature = "local")]
+
 use std::{
     io::Write,
     path::Path,

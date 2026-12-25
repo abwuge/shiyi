@@ -1,27 +1,29 @@
+#[cfg(not(feature = "local"))]
+use std::time::Duration;
 use std::{
     env,
     io::{self, BufRead, Write},
-    time::Duration,
 };
 
+#[cfg(not(feature = "local"))]
 use reqwest::Client;
 use serde_json::{Value, json};
-use shiyi_core::{MemoryEngine, mcp::handle_mcp_request, redact_secrets};
+#[cfg(feature = "local")]
+use shiyi_core::mcp::handle_mcp_request;
+#[cfg(not(feature = "local"))]
+use shiyi_core::redact_secrets;
 
-use crate::{
-    client::should_bypass_proxy,
-    config::{ClientConfigOverrides, ResolvedClientConfig, resolve_client_config_with},
-};
+#[cfg(feature = "local")]
+use crate::client::open_local_runtime;
+#[cfg(not(feature = "local"))]
+use crate::client::should_bypass_proxy;
+use crate::config::{ClientConfigOverrides, resolve_client_config_with};
 
-enum StdioBackend {
-    Remote {
-        http: Client,
-        url: String,
-        token: Option<String>,
-    },
-    Local(MemoryEngine),
+fn rpc_error(id: Option<Value>, code: i64, msg: impl Into<String>) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id.unwrap_or(Value::Null), "error": { "code": code, "message": msg.into() } })
 }
 
+#[cfg(not(feature = "local"))]
 fn build_http(base_url: &str) -> Result<Client, String> {
     let mut b = Client::builder()
         .user_agent(format!("shiyi-mcp/{}", shiyi_core::VERSION))
@@ -32,23 +34,7 @@ fn build_http(base_url: &str) -> Result<Client, String> {
     b.build().map_err(|e| format!("init http client: {e}"))
 }
 
-fn init_backend(cfg: &ResolvedClientConfig) -> Result<StdioBackend, String> {
-    match &cfg.url {
-        Some(url) => Ok(StdioBackend::Remote {
-            http: build_http(url)?,
-            url: url.clone(),
-            token: cfg.token.clone(),
-        }),
-        None => MemoryEngine::open(&cfg.db_path)
-            .map(StdioBackend::Local)
-            .map_err(|e| format!("open local db {}: {e}", cfg.db_path.display())),
-    }
-}
-
-fn rpc_error(id: Option<Value>, code: i64, msg: impl Into<String>) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id.unwrap_or(Value::Null), "error": { "code": code, "message": msg.into() } })
-}
-
+#[cfg(not(feature = "local"))]
 async fn post_remote(
     http: &Client,
     url: &str,
@@ -72,6 +58,7 @@ async fn post_remote(
     ))
 }
 
+#[cfg(not(feature = "local"))]
 fn parse_remote_response(text: &str) -> Result<Option<Value>, String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -94,6 +81,7 @@ fn parse_remote_response(text: &str) -> Result<Option<Value>, String> {
     ))
 }
 
+#[cfg(not(feature = "local"))]
 fn redact_json(val: &mut Value) {
     match val {
         Value::String(s) => *s = redact_secrets(s),
@@ -101,43 +89,6 @@ fn redact_json(val: &mut Value) {
         Value::Object(map) => map.values_mut().for_each(redact_json),
         _ => {}
     }
-}
-
-async fn dispatch_remote<F: Fn(&str) -> Option<String>>(
-    backend: &mut StdioBackend,
-    overrides: &ClientConfigOverrides,
-    env_get: &F,
-    body: &mut Value,
-) -> Option<Value> {
-    if let Some(args) = body.get_mut("params").and_then(|p| p.get_mut("arguments")) {
-        redact_json(args);
-    }
-    let id = body.get("id").cloned();
-    let StdioBackend::Remote { http, url, token } = backend else {
-        unreachable!()
-    };
-    let mut res = post_remote(http, url, token.as_deref(), body).await;
-    if matches!(res, Ok((401, _))) {
-        let fresh = resolve_client_config_with(overrides, env_get);
-        if let Some(new_url) = fresh.url
-            && (new_url != *url || fresh.token != *token)
-            && let Ok(new_http) = build_http(&new_url)
-        {
-            (*http, *url, *token) = (new_http, new_url, fresh.token);
-            res = post_remote(http, url, token.as_deref(), body).await;
-        }
-    }
-    let err = match res {
-        Ok((202 | 204, _)) => return None,
-        Ok((200..=299, text)) => match parse_remote_response(&text) {
-            Ok(v) => return v,
-            Err(e) => e,
-        },
-        Ok((status, text)) => format!("remote server returned HTTP {status}: {}", text.trim()),
-        Err(e) => e,
-    };
-    eprintln!("shiyi mcp: {err}");
-    id.map(|i| rpc_error(Some(i), -32000, err))
 }
 
 pub async fn serve_stdio(overrides: ClientConfigOverrides) -> Result<(), String> {
@@ -156,7 +107,24 @@ pub async fn serve_stdio_io<F: Fn(&str) -> Option<String>, R: BufRead, W: Write>
     mut reader: R,
     mut writer: W,
 ) -> Result<(), String> {
-    let mut backend = init_backend(&resolve_client_config_with(&overrides, &env_get))?;
+    let cfg = resolve_client_config_with(&overrides, &env_get);
+
+    #[cfg(not(feature = "local"))]
+    let (mut http, mut url, mut token) = {
+        let u = cfg.url.ok_or_else(|| {
+            "remote server URL is not configured (set url in ~/.config/shiyi/client.json, ~/.config/shiyi/.env, SHIYI_URL, or --url)"
+                .to_string()
+        })?;
+        (build_http(&u)?, u, cfg.token)
+    };
+
+    #[cfg(feature = "local")]
+    let (engine, invocations, has_embed) = {
+        let has_embed = cfg.embedding.is_some();
+        let (eng, inv) = open_local_runtime(&cfg, true)?;
+        (eng, inv, has_embed)
+    };
+
     let mut line = String::new();
     while reader
         .read_line(&mut line)
@@ -167,14 +135,75 @@ pub async fn serve_stdio_io<F: Fn(&str) -> Option<String>, R: BufRead, W: Write>
         if !trimmed.is_empty() {
             let resp = match serde_json::from_str::<Value>(trimmed) {
                 Err(e) => Some(rpc_error(None, -32700, format!("parse error: {e}"))),
-                Ok(mut body) => match &mut backend {
-                    StdioBackend::Local(eng) => {
-                        handle_mcp_request(eng, None, "local-stdio", None, body)
+                Ok(mut body) => {
+                    #[cfg(not(feature = "local"))]
+                    {
+                        if let Some(args) =
+                            body.get_mut("params").and_then(|p| p.get_mut("arguments"))
+                        {
+                            redact_json(args);
+                        }
+                        let id = body.get("id").cloned();
+                        let mut res = post_remote(&http, &url, token.as_deref(), &body).await;
+                        if matches!(res, Ok((401, _))) {
+                            let fresh = resolve_client_config_with(&overrides, &env_get);
+                            if let Some(new_url) = fresh.url
+                                && (new_url != url || fresh.token != token)
+                                && let Ok(new_http) = build_http(&new_url)
+                            {
+                                (http, url, token) = (new_http, new_url, fresh.token);
+                                res = post_remote(&http, &url, token.as_deref(), &body).await;
+                            }
+                        }
+                        match res {
+                            Ok((202 | 204, _)) => None,
+                            Ok((200..=299, text)) => match parse_remote_response(&text) {
+                                Ok(v) => v,
+                                Err(e) => {
+                                    eprintln!("shiyi mcp: {e}");
+                                    id.map(|i| rpc_error(Some(i), -32000, e))
+                                }
+                            },
+                            Ok((status, text)) => {
+                                let err = format!(
+                                    "remote server returned HTTP {status}: {}",
+                                    text.trim()
+                                );
+                                eprintln!("shiyi mcp: {err}");
+                                id.map(|i| rpc_error(Some(i), -32000, err))
+                            }
+                            Err(e) => {
+                                eprintln!("shiyi mcp: {e}");
+                                id.map(|i| rpc_error(Some(i), -32000, e))
+                            }
+                        }
                     }
-                    StdioBackend::Remote { .. } => {
-                        dispatch_remote(&mut backend, &overrides, &env_get, &mut body).await
+                    #[cfg(feature = "local")]
+                    {
+                        let _ = &mut body;
+                        if has_embed
+                            && body
+                                .get("params")
+                                .and_then(|p| p.get("name"))
+                                .and_then(Value::as_str)
+                                == Some("memory_maintain")
+                        {
+                            let eng = engine.clone();
+                            tokio::spawn(async move {
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    eng.backfill_embeddings(25)
+                                })
+                                .await;
+                            });
+                        }
+                        let (eng, inv) = (engine.clone(), invocations.clone());
+                        tokio::task::spawn_blocking(move || {
+                            handle_mcp_request(&eng, inv.as_deref(), "local-stdio", None, body)
+                        })
+                        .await
+                        .unwrap_or_else(|e| Some(rpc_error(None, -32000, e.to_string())))
                     }
-                },
+                }
             };
             if let Some(r) = resp {
                 writeln!(writer, "{r}").map_err(|e| format!("write stdout: {e}"))?;

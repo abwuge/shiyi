@@ -1,11 +1,12 @@
+use std::{collections::BTreeMap, fs};
+#[cfg(not(feature = "local"))]
 use std::{
-    collections::BTreeMap,
-    fs,
-    io::{self, BufRead, Cursor, Read},
+    io::{self, BufRead, Read},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
 
+#[cfg(not(feature = "local"))]
 use axum::{
     Json, Router,
     extract::State,
@@ -18,6 +19,7 @@ use shiyi::{
     config::{ClientConfigOverrides, parse_dotenv, resolve_client_config_with},
     mcp_stdio::serve_stdio_io,
 };
+#[cfg(not(feature = "local"))]
 use shiyi_core::{MemoryEngine, mcp::handle_mcp_request};
 use tempfile::tempdir;
 
@@ -26,13 +28,17 @@ fn env_map(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
     move |k: &str| map.get(k).cloned()
 }
 
+#[cfg(not(feature = "local"))]
 type LineHook = Box<dyn FnOnce() + Send>;
+#[cfg(not(feature = "local"))]
 struct ScriptedLines(Vec<(String, Option<LineHook>)>, usize);
+#[cfg(not(feature = "local"))]
 impl Read for ScriptedLines {
     fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
         Ok(0)
     }
 }
+#[cfg(not(feature = "local"))]
 impl BufRead for ScriptedLines {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         Ok(&[])
@@ -51,13 +57,13 @@ impl BufRead for ScriptedLines {
     }
 }
 
+#[cfg(not(feature = "local"))]
 #[test]
-fn config_precedence_supports_dotenv_client_json_and_overrides() {
+fn remote_config_precedence_supports_dotenv_client_json_and_overrides() {
     let dir = tempdir().unwrap();
     let cfg_dir = dir.path().join("shiyi");
     fs::create_dir_all(&cfg_dir).unwrap();
 
-    // 1. Parse dotenv syntax (export, quotes, escapes, comments).
     let parsed = parse_dotenv(
         "# comment\nexport SHIYI_TOKEN=\"tok\\\"1\\\\2\"\nSHIYI_NAMESPACE='work' # ignored\nSHIYI_TIMEOUT_MS=1200 # inline comment\n",
     );
@@ -74,7 +80,6 @@ fn config_precedence_supports_dotenv_client_json_and_overrides() {
         Some("1200")
     );
 
-    // 2. Compose non-secret client.json with secret-manager .env token.
     fs::write(
         cfg_dir.join("client.json"),
         r#"{ "url": "https://shiyi.example.com/", "namespace": "team", "resolve_timeout_ms": 900 }"#,
@@ -92,39 +97,22 @@ fn config_precedence_supports_dotenv_client_json_and_overrides() {
     assert_eq!(composed.namespace, "team");
     assert_eq!(composed.resolve_timeout_ms, Some(900));
 
-    // 3. SHIYI_ENV_FILE overrides default .env; process env overrides both; SHIYI_DB disables client.json url.
     let custom_env = dir.path().join("secrets.env");
     fs::write(
         &custom_env,
         "SHIYI_TOKEN=from-custom-env\nSHIYI_NAMESPACE=custom\n",
     )
     .unwrap();
-    let local_db = dir.path().join("override.db");
-    let overridden = resolve_client_config_with(
-        &ClientConfigOverrides::default(),
-        env_map(&[
-            ("SHIYI_CONFIG_DIR", cfg_dir_s),
-            ("SHIYI_ENV_FILE", custom_env.to_str().unwrap()),
-            ("SHIYI_DB", local_db.to_str().unwrap()),
-        ]),
-    );
-    assert_eq!(overridden.url, None);
-    assert_eq!(overridden.db_path, local_db);
-    assert_eq!(overridden.token.as_deref(), Some("from-custom-env"));
-    assert_eq!(overridden.namespace, "custom");
-
-    // 4. Explicit CLI overrides win over everything.
     let cli = resolve_client_config_with(
         &ClientConfigOverrides {
             url: Some("https://override.example.com/".into()),
             token: Some("cli-tok".into()),
-            db_path: None,
             namespace: Some("cli-ns".into()),
             timeout_ms: Some(2500),
         },
         env_map(&[
             ("SHIYI_CONFIG_DIR", cfg_dir_s),
-            ("SHIYI_DB", local_db.to_str().unwrap()),
+            ("SHIYI_ENV_FILE", custom_env.to_str().unwrap()),
             ("SHIYI_TOKEN", "env-tok"),
         ]),
     );
@@ -134,68 +122,25 @@ fn config_precedence_supports_dotenv_client_json_and_overrides() {
     assert_eq!(cli.resolve_timeout_ms, Some(2500));
 }
 
+#[cfg(not(feature = "local"))]
 #[tokio::test]
-async fn stdio_local_sqlite_serves_mcp_lifecycle_and_tools() {
+async fn stdio_remote_forwards_bearer_token_redacts_and_hot_reloads_on_401() {
     let dir = tempdir().unwrap();
-    let db = dir.path().join("local.db");
-    fs::write(
-        dir.path().join("client.json"),
-        json!({ "db_path": db.to_str().unwrap(), "namespace": "default" }).to_string(),
-    )
-    .unwrap();
 
-    let input = [
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}).to_string(),
-        json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string(),
-        "{invalid json".to_string(),
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string(),
-        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_propose","arguments":{
-            "namespace":"default","actor_role":"user","proposals":[{
-                "reason":"seed","op":{"op":"create","draft":{
-                    "key":"stdio/local-test","scope":{"namespace":"default"},
-                    "kind":"fact","source_kind":"user_explicit",
-                    "title":"Local stdio works","cue":"Local SQLite MCP via shiyi mcp."
-                }}
-            }]
-        }}}).to_string(),
-        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_get","arguments":{"id_or_key":"stdio/local-test"}}}).to_string(),
-    ]
-    .join("\n")
-        + "\n";
-
-    let mut out = Vec::new();
-    serve_stdio_io(
+    // Missing URL fails cleanly rather than silently creating a local database.
+    let mut empty_out = Vec::new();
+    let missing_err = serve_stdio_io(
         ClientConfigOverrides::default(),
         env_map(&[("SHIYI_CONFIG_DIR", dir.path().to_str().unwrap())]),
-        Cursor::new(input),
-        &mut out,
+        std::io::Cursor::new(""),
+        &mut empty_out,
     )
     .await
-    .unwrap();
+    .unwrap_err();
+    assert!(missing_err.contains("remote server URL is not configured"));
 
-    let responses: Vec<Value> = String::from_utf8(out)
-        .unwrap()
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    // 5 responses: initialize, parse error, tools/list, memory_propose, memory_get (notification emits none)
-    assert_eq!(responses.len(), 5);
-    assert_eq!(responses[0]["result"]["serverInfo"]["name"], "shiyi");
-    assert_eq!(responses[1]["error"]["code"], -32700);
-    assert!(responses[2]["result"]["tools"].as_array().unwrap().len() >= 9);
-    assert_eq!(responses[3]["result"]["isError"], false);
-    assert_eq!(
-        responses[4]["result"]["structuredContent"]["claim"]["title"],
-        "Local stdio works"
-    );
-}
-
-#[tokio::test]
-async fn stdio_remote_forwards_bearer_token_and_hot_reloads_on_401() {
-    let dir = tempdir().unwrap();
     let engine = Arc::new(MemoryEngine::open(dir.path().join("server.db")).unwrap());
     let expected_token = Arc::new(Mutex::new("tok-v1".to_string()));
-
     let state = (engine.clone(), expected_token.clone());
     let app = Router::new()
         .route(
@@ -241,14 +186,8 @@ async fn stdio_remote_forwards_bearer_token_and_hot_reloads_on_401() {
     let rot_env = PathBuf::from(&dotenv_path);
     let reader = ScriptedLines(
         vec![
-            (
-                json!({"jsonrpc":"2.0","id":1,"method":"ping"}).to_string() + "\n",
-                None,
-            ),
-            (
-                json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string() + "\n",
-                None,
-            ),
+            (json!({"jsonrpc":"2.0","id":1,"method":"ping"}).to_string() + "\n", None),
+            (json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string() + "\n", None),
             (
                 json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"token sk-proj-secretvalue99887766"}}}).to_string() + "\n",
                 Some(Box::new(move || {
@@ -281,4 +220,93 @@ async fn stdio_remote_forwards_bearer_token_and_hot_reloads_on_401() {
     assert!(responses[0]["result"].is_object());
     assert_eq!(responses[1]["id"], 2);
     assert_eq!(responses[1]["result"]["isError"], false);
+}
+
+#[cfg(feature = "local")]
+#[tokio::test]
+async fn stdio_local_standalone_serves_mcp_tools_embed_config_and_invocations() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("local.db");
+    fs::write(
+        dir.path().join("client.json"),
+        json!({ "db_path": db.to_str().unwrap(), "namespace": "default" }).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join(".env"),
+        "SHIYI_EMBEDDING_URL=https://embed.example/v1\nSHIYI_EMBEDDING_API_KEY=k\nSHIYI_EMBEDDING_MODEL=m\n",
+    )
+    .unwrap();
+
+    let parsed = parse_dotenv("export SHIYI_NAMESPACE='work' # comment\n");
+    assert_eq!(
+        parsed.get("SHIYI_NAMESPACE").map(String::as_str),
+        Some("work")
+    );
+    let cfg = resolve_client_config_with(
+        &ClientConfigOverrides::default(),
+        env_map(&[("SHIYI_CONFIG_DIR", dir.path().to_str().unwrap())]),
+    );
+    assert_eq!(cfg.db_path, db);
+    assert_eq!(cfg.embedding.as_ref().unwrap().model, "m");
+    assert_eq!(cfg.invocation_log_retention_days, 30);
+
+    // Clear embedding env before running offline stdio test (no network call).
+    fs::remove_file(dir.path().join(".env")).unwrap();
+
+    let input = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}).to_string(),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string(),
+        "{invalid json".to_string(),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string(),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_propose","arguments":{
+            "namespace":"default","actor_role":"user","proposals":[{
+                "reason":"seed","op":{"op":"create","draft":{
+                    "key":"stdio/local-test","scope":{"namespace":"default"},
+                    "kind":"fact","source_kind":"user_explicit",
+                    "title":"Local standalone works","cue":"Full local SQLite MCP + telemetry."
+                }}
+            }]
+        }}}).to_string(),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_get","arguments":{"id_or_key":"stdio/local-test"}}}).to_string(),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"memory_invocations","arguments":{"mode":"stats","since_hours":1}}}).to_string(),
+    ]
+    .join("\n")
+        + "\n";
+
+    let mut out = Vec::new();
+    serve_stdio_io(
+        ClientConfigOverrides::default(),
+        env_map(&[("SHIYI_CONFIG_DIR", dir.path().to_str().unwrap())]),
+        std::io::Cursor::new(input),
+        &mut out,
+    )
+    .await
+    .unwrap();
+
+    let responses: Vec<Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(responses.len(), 6);
+    assert_eq!(responses[0]["result"]["serverInfo"]["name"], "shiyi");
+    assert_eq!(responses[1]["error"]["code"], -32700);
+    assert_eq!(
+        responses[2]["result"]["tools"].as_array().unwrap().len(),
+        10
+    );
+    assert_eq!(responses[3]["result"]["isError"], false);
+    assert_eq!(
+        responses[4]["result"]["structuredContent"]["claim"]["title"],
+        "Local standalone works"
+    );
+    // Local standalone mode records invocations.db and serves memory_invocations!
+    assert_eq!(responses[5]["result"]["isError"], false);
+    assert!(
+        responses[5]["result"]["structuredContent"]["total_calls"]
+            .as_u64()
+            .unwrap()
+            >= 2
+    );
 }

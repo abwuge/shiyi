@@ -1,41 +1,62 @@
-//! Dual-mode Shiyi (拾遗) client SDK with delivery ledger, caching, circuit breaker, and redaction.
+//! Shiyi (拾遗) client SDK: pure remote HTTP client (default) or full local engine (`local` feature).
 
 pub mod ledger;
 
+#[cfg(not(feature = "local"))]
 use std::{
     net::IpAddr,
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
+use std::{
+    path::PathBuf,
+    sync::{Mutex, MutexGuard},
+};
+#[cfg(feature = "local")]
+use std::{sync::Arc, time::Instant};
 
+#[cfg(not(feature = "local"))]
 use reqwest::Client;
+#[cfg(not(feature = "local"))]
 use serde::de::DeserializeOwned;
+#[cfg(not(feature = "local"))]
 use serde_json::{Value, json};
 use shiyi_core::{
-    ContextPlan, CoreError, DEFAULT_TOTAL_TOKEN_BUDGET, MemoryEngine, ResolveContext, ResolveEvent,
+    ContextPlan, CoreError, DEFAULT_TOTAL_TOKEN_BUDGET, ResolveContext, ResolveEvent,
     redact_secrets,
 };
+#[cfg(feature = "local")]
+use shiyi_core::{
+    MemoryEngine,
+    embed::OpenAiEmbedder,
+    telemetry::{InvocationLogger, InvocationRecord, summarize_resolve_plan},
+};
 use thiserror::Error;
+#[cfg(not(feature = "local"))]
 use url::Url;
 use uuid::Uuid;
 
+#[cfg(feature = "local")]
+use crate::config::ResolvedClientConfig;
 pub use ledger::{ClientLedgerState, PackedDelivery};
 
 #[derive(Debug, Error)]
 pub enum ClientError {
     #[error("core error: {0}")]
     Core(#[from] CoreError),
+    #[cfg(not(feature = "local"))]
     #[error("http transport error: {0}")]
     Http(#[from] reqwest::Error),
+    #[cfg(not(feature = "local"))]
     #[error("server returned {status}: {body}")]
     Server { status: u16, body: String },
+    #[cfg(not(feature = "local"))]
     #[error("offline: operation requires online authoritative server")]
     OfflineRequired,
 }
 
 pub type ClientResult<T> = std::result::Result<T, ClientError>;
 
+#[cfg(not(feature = "local"))]
 #[derive(Debug, Clone)]
 pub struct RemoteConfig {
     pub base_url: String,
@@ -44,6 +65,7 @@ pub struct RemoteConfig {
     pub state_dir: PathBuf,
 }
 
+#[cfg(not(feature = "local"))]
 impl RemoteConfig {
     pub fn new(base_url: impl Into<String>, token: Option<String>, state_dir: PathBuf) -> Self {
         Self {
@@ -55,12 +77,14 @@ impl RemoteConfig {
     }
 }
 
+#[cfg(not(feature = "local"))]
 #[derive(Default)]
 struct CircuitBreaker {
     failures: u32,
     open_until: Option<Instant>,
 }
 
+#[cfg(not(feature = "local"))]
 impl CircuitBreaker {
     fn is_open(&self) -> bool {
         self.open_until.is_some_and(|u| Instant::now() < u)
@@ -77,17 +101,58 @@ impl CircuitBreaker {
     }
 }
 
-enum Backend {
-    Local(Arc<MemoryEngine>),
-    Remote {
-        http: Client,
-        cfg: RemoteConfig,
-        breaker: Mutex<CircuitBreaker>,
-    },
+#[cfg(feature = "local")]
+pub fn open_local_runtime(
+    cfg: &ResolvedClientConfig,
+    run_backfill: bool,
+) -> Result<(Arc<MemoryEngine>, Option<Arc<InvocationLogger>>), String> {
+    let mut engine = MemoryEngine::open(&cfg.db_path)
+        .map_err(|e| format!("open local db {}: {e}", cfg.db_path.display()))?;
+    let mut embed_model = None;
+    if let Some(ecfg) = cfg.embedding.clone() {
+        let key = ecfg.model_key();
+        let emb = OpenAiEmbedder::new(ecfg, tokio::runtime::Handle::current())
+            .map_err(|e| format!("init embedder: {e}"))?;
+        engine = engine.with_embedder(Arc::new(emb));
+        embed_model = Some(key);
+    }
+    let engine = Arc::new(engine);
+    if run_backfill && let Some(m) = embed_model {
+        let eng = engine.clone();
+        tokio::spawn(async move {
+            match tokio::task::spawn_blocking(move || eng.backfill_embeddings(25)).await {
+                Ok(Ok(n)) if n > 0 => {
+                    eprintln!("shiyi local: embedding backfill indexed {n} claims (model={m})")
+                }
+                Ok(Err(e)) => eprintln!("shiyi local: embedding backfill failed (model={m}): {e}"),
+                _ => {}
+            }
+        });
+    }
+    let invocations = (cfg.invocation_log_retention_days > 0)
+        .then(|| {
+            InvocationLogger::open(
+                cfg.data_dir.join("invocations.db"),
+                cfg.invocation_log_retention_days,
+            )
+            .ok()
+            .map(Arc::new)
+        })
+        .flatten();
+    Ok((engine, invocations))
 }
 
 pub struct ShiyiClient {
-    backend: Backend,
+    #[cfg(not(feature = "local"))]
+    http: Client,
+    #[cfg(not(feature = "local"))]
+    cfg: RemoteConfig,
+    #[cfg(not(feature = "local"))]
+    breaker: Mutex<CircuitBreaker>,
+    #[cfg(feature = "local")]
+    engine: Arc<MemoryEngine>,
+    #[cfg(feature = "local")]
+    invocations: Option<Arc<InvocationLogger>>,
     ledger_path: PathBuf,
     ledger: Mutex<ClientLedgerState>,
 }
@@ -97,62 +162,64 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl ShiyiClient {
-    fn init(backend: Backend, state_dir: &Path) -> Self {
+    #[cfg(feature = "local")]
+    pub fn local(
+        engine: Arc<MemoryEngine>,
+        invocations: Option<Arc<InvocationLogger>>,
+        state_dir: PathBuf,
+    ) -> Self {
         let ledger_path = state_dir.join("ledger.json");
         let ledger = Mutex::new(ClientLedgerState::load(&ledger_path));
         Self {
-            backend,
+            engine,
+            invocations,
             ledger_path,
             ledger,
         }
     }
 
-    pub fn local(engine: Arc<MemoryEngine>, state_dir: PathBuf) -> Self {
-        Self::init(Backend::Local(engine), &state_dir)
-    }
-
+    #[cfg(not(feature = "local"))]
     pub fn remote(cfg: RemoteConfig) -> ClientResult<Self> {
         let mut b = Client::builder().user_agent(format!("shiyi-client/{}", shiyi_core::VERSION));
         if should_bypass_proxy(&cfg.base_url) {
             b = b.no_proxy();
         }
-        let dir = cfg.state_dir.clone();
-        Ok(Self::init(
-            Backend::Remote {
-                http: b.build()?,
-                cfg,
-                breaker: Mutex::new(CircuitBreaker::default()),
-            },
-            &dir,
-        ))
+        let ledger_path = cfg.state_dir.join("ledger.json");
+        let ledger = Mutex::new(ClientLedgerState::load(&ledger_path));
+        Ok(Self {
+            http: b.build()?,
+            cfg,
+            breaker: Mutex::new(CircuitBreaker::default()),
+            ledger_path,
+            ledger,
+        })
     }
 
+    #[cfg(not(feature = "local"))]
     async fn mcp_call<T: DeserializeOwned>(
         &self,
         tool: &str,
         args: &Value,
         timeout: Duration,
     ) -> ClientResult<T> {
-        let Backend::Remote { http, cfg, breaker } = &self.backend else {
-            unreachable!()
-        };
-        if lock(breaker).is_open() {
+        if lock(&self.breaker).is_open() {
             return Err(ClientError::OfflineRequired);
         }
         let rpc = json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": { "name": tool, "arguments": args }
         });
-        let mut req = http
-            .post(format!("{}/mcp", cfg.base_url))
+        let mut req = self
+            .http
+            .post(format!("{}/mcp", self.cfg.base_url))
             .timeout(timeout)
             .json(&rpc);
-        if let Some(tok) = &cfg.token {
+        if let Some(tok) = &self.cfg.token {
             req = req.bearer_auth(tok);
         }
         match req.send().await {
             Ok(resp) if resp.status().is_success() => {
-                lock(breaker).ok();
+                lock(&self.breaker).ok();
                 let val: Value = resp.json().await?;
                 if let Some(err) = val.get("error") {
                     return Err(ClientError::Server {
@@ -179,7 +246,7 @@ impl ShiyiClient {
                 body: resp.text().await.unwrap_or_default(),
             }),
             Err(e) => {
-                lock(breaker).fail();
+                lock(&self.breaker).fail();
                 Err(ClientError::Http(e))
             }
         }
@@ -219,16 +286,51 @@ impl ShiyiClient {
         ctx: &ResolveContext,
         event: &ResolveEvent,
     ) -> ClientResult<ContextPlan> {
-        match &self.backend {
-            Backend::Local(e) => Ok(e.resolve(ctx, event)?),
-            Backend::Remote { cfg, .. } => {
-                self.mcp_call(
-                    "memory_resolve",
-                    &json!({ "context": ctx, "event": event }),
-                    Duration::from_millis(cfg.resolve_timeout_ms),
-                )
-                .await
+        #[cfg(not(feature = "local"))]
+        {
+            self.mcp_call(
+                "memory_resolve",
+                &json!({ "context": ctx, "event": event }),
+                Duration::from_millis(self.cfg.resolve_timeout_ms),
+            )
+            .await
+        }
+        #[cfg(feature = "local")]
+        {
+            let start = Instant::now();
+            let res = self.engine.resolve(ctx, event);
+            if let Some(logger) = &self.invocations {
+                let mut rec = InvocationRecord {
+                    transport: "hook".into(),
+                    operation: "memory_resolve".into(),
+                    caller_id: "local-hook".into(),
+                    namespace: ctx.scope.namespace.clone(),
+                    project: ctx.scope.project.clone(),
+                    agent: ctx.scope.agent.clone(),
+                    event_kind: Some(event.kind.as_str().into()),
+                    tool_name: event.tool_name.clone(),
+                    query_text: event.text.clone(),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    ..InvocationRecord::default()
+                };
+                match &res {
+                    Ok(plan) => {
+                        let (cnt, keys, meta) = summarize_resolve_plan(plan);
+                        rec.status_code = 200;
+                        rec.ok = true;
+                        rec.result_count = cnt;
+                        rec.returned_keys = keys;
+                        rec.meta = meta;
+                    }
+                    Err(e) => {
+                        rec.status_code = 500;
+                        rec.ok = false;
+                        rec.error_message = Some(e.to_string());
+                    }
+                }
+                logger.record(rec);
             }
+            Ok(res?)
         }
     }
 
@@ -257,6 +359,7 @@ impl ShiyiClient {
     }
 }
 
+#[cfg(not(feature = "local"))]
 pub fn should_bypass_proxy(base_url: &str) -> bool {
     let Some(h) = Url::parse(base_url)
         .ok()

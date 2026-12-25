@@ -2,33 +2,66 @@ use std::{collections::BTreeMap, env, fs, path::PathBuf};
 
 use serde::Deserialize;
 use shiyi_core::DEFAULT_NAMESPACE;
+#[cfg(feature = "local")]
+use shiyi_core::embed::EmbeddingConfig;
 
 #[derive(Debug, Clone, Default)]
 pub struct ClientConfigOverrides {
+    #[cfg(not(feature = "local"))]
     pub url: Option<String>,
+    #[cfg(not(feature = "local"))]
     pub token: Option<String>,
+    #[cfg(feature = "local")]
     pub db_path: Option<PathBuf>,
     pub namespace: Option<String>,
+    #[cfg(not(feature = "local"))]
     pub timeout_ms: Option<u64>,
 }
 
+#[cfg(not(feature = "local"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedClientConfig {
     pub url: Option<String>,
     pub token: Option<String>,
-    pub db_path: PathBuf,
     pub namespace: String,
     pub resolve_timeout_ms: Option<u64>,
     pub state_dir: PathBuf,
 }
 
+#[cfg(feature = "local")]
+#[derive(Debug, Clone)]
+pub struct ResolvedClientConfig {
+    pub db_path: PathBuf,
+    pub data_dir: PathBuf,
+    pub namespace: String,
+    pub embedding: Option<EmbeddingConfig>,
+    pub invocation_log_retention_days: u64,
+    pub state_dir: PathBuf,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct ClientConfigFile {
+    #[cfg(not(feature = "local"))]
     url: Option<String>,
+    #[cfg(not(feature = "local"))]
     token: Option<String>,
+    #[cfg(feature = "local")]
     db_path: Option<String>,
     namespace: Option<String>,
+    #[cfg(not(feature = "local"))]
     resolve_timeout_ms: Option<u64>,
+    #[cfg(feature = "local")]
+    embedding_url: Option<String>,
+    #[cfg(feature = "local")]
+    embedding_api_key: Option<String>,
+    #[cfg(feature = "local")]
+    embedding_model: Option<String>,
+    #[cfg(feature = "local")]
+    embedding_dimensions: Option<usize>,
+    #[cfg(feature = "local")]
+    embedding_timeout_ms: Option<u64>,
+    #[cfg(feature = "local")]
+    invocation_log_retention_days: Option<u64>,
 }
 
 fn clean(v: Option<String>) -> Option<String> {
@@ -124,43 +157,75 @@ pub fn resolve_client_config_with<F: Fn(&str) -> Option<String>>(
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
 
-    let (cli_url, cli_db) = (clean(overrides.url.clone()), overrides.db_path.clone());
-    let (env_url, env_db) = (clean(env_get("SHIYI_URL")), clean(env_get("SHIYI_DB")));
-    let (dot_url, dot_db) = (
-        clean(dotenv.get("SHIYI_URL").cloned()),
-        clean(dotenv.get("SHIYI_DB").cloned()),
-    );
-    let url = [
-        (cli_url, cli_db.is_some()),
-        (env_url, env_db.is_some()),
-        (dot_url, dot_db.is_some()),
-        (clean(file.url), false),
-    ]
-    .into_iter()
-    .find_map(|(u, has_db)| u.map(Some).or_else(|| has_db.then_some(None)))
-    .flatten()
-    .map(|u| u.trim_end_matches('/').to_string());
+    let namespace = clean(overrides.namespace.clone())
+        .or_else(|| get("SHIYI_NAMESPACE"))
+        .or_else(|| clean(file.namespace))
+        .unwrap_or_else(|| DEFAULT_NAMESPACE.to_string());
 
-    let db_path = cli_db
-        .or_else(|| env_db.map(PathBuf::from))
-        .or_else(|| dot_db.map(PathBuf::from))
-        .or_else(|| clean(file.db_path).map(PathBuf::from))
-        .unwrap_or_else(|| base_dir.join("shiyi.db"));
+    #[cfg(not(feature = "local"))]
+    {
+        ResolvedClientConfig {
+            url: clean(overrides.url.clone())
+                .or_else(|| get("SHIYI_URL"))
+                .or_else(|| clean(file.url))
+                .map(|u| u.trim_end_matches('/').to_string()),
+            token: clean(overrides.token.clone())
+                .or_else(|| get("SHIYI_TOKEN"))
+                .or_else(|| clean(file.token)),
+            namespace,
+            resolve_timeout_ms: overrides
+                .timeout_ms
+                .or_else(|| get("SHIYI_TIMEOUT_MS").and_then(|v| v.parse().ok()))
+                .or(file.resolve_timeout_ms),
+            state_dir: base_dir.join("state"),
+        }
+    }
 
-    ResolvedClientConfig {
-        url,
-        token: clean(overrides.token.clone())
-            .or_else(|| get("SHIYI_TOKEN"))
-            .or_else(|| clean(file.token)),
-        db_path,
-        namespace: clean(overrides.namespace.clone())
-            .or_else(|| get("SHIYI_NAMESPACE"))
-            .or_else(|| clean(file.namespace))
-            .unwrap_or_else(|| DEFAULT_NAMESPACE.to_string()),
-        resolve_timeout_ms: overrides
-            .timeout_ms
-            .or_else(|| get("SHIYI_TIMEOUT_MS").and_then(|v| v.parse().ok()))
-            .or(file.resolve_timeout_ms),
-        state_dir: base_dir.join("state"),
+    #[cfg(feature = "local")]
+    {
+        let db_path = overrides
+            .db_path
+            .clone()
+            .or_else(|| get("SHIYI_DB").map(PathBuf::from))
+            .or_else(|| clean(file.db_path).map(PathBuf::from))
+            .unwrap_or_else(|| base_dir.join("shiyi.db"));
+        let data_dir = db_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| base_dir.clone());
+        let embedding = match (
+            get("SHIYI_EMBEDDING_URL").or_else(|| clean(file.embedding_url)),
+            get("SHIYI_EMBEDDING_API_KEY").or_else(|| clean(file.embedding_api_key)),
+            get("SHIYI_EMBEDDING_MODEL").or_else(|| clean(file.embedding_model)),
+        ) {
+            (Some(url), Some(api_key), Some(model)) => Some(EmbeddingConfig {
+                url,
+                api_key,
+                model,
+                dimensions: get("SHIYI_EMBEDDING_DIMENSIONS")
+                    .and_then(|v| v.parse().ok())
+                    .or(file.embedding_dimensions)
+                    .filter(|&d| d > 0),
+                timeout_ms: get("SHIYI_EMBEDDING_TIMEOUT_MS")
+                    .and_then(|v| v.parse().ok())
+                    .or(file.embedding_timeout_ms)
+                    .unwrap_or(800)
+                    .max(100),
+            }),
+            _ => None,
+        };
+        let retention = get("SHIYI_INVOCATION_LOG_RETENTION_DAYS")
+            .and_then(|v| v.parse().ok())
+            .or(file.invocation_log_retention_days)
+            .unwrap_or(30);
+        ResolvedClientConfig {
+            db_path,
+            data_dir,
+            namespace,
+            embedding,
+            invocation_log_retention_days: retention,
+            state_dir: base_dir.join("state"),
+        }
     }
 }
