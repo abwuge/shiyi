@@ -16,6 +16,7 @@ Production Rust source lines (`crates/<crate>/src/**/*.rs`) are hard-capped per 
 | `crates/shiyi-oauth` | Self-contained OAuth 2.1 + PKCE + Dynamic Client Registration + consent UI Axum router | <= 600 LOC |
 | `crates/shiyi-telemetry` | SQLite invocation log storage and retrieval statistics aggregator | <= 450 LOC |
 | `crates/shiyi-embed` | OpenAI-compatible HTTP `Embedder` adapter with query cache and 429 retry | <= 300 LOC |
+| `crates/shiyi-mcp` | Shared MCP JSON-RPC handler, unified client config (`.env` + `client.json`), and stdio MCP bridge (`shiyi mcp`) | <= 750 LOC |
 | `crates/shiyi-client` | Dual-mode SDK, delivery ledger, `change_seq` cache invalidation, 120 ms deadline circuit breaker, pre-upload secret redaction, observation outbox | <= 750 LOC |
 | `crates/shiyi-hook-gw` | Lifecycle hook binary (`shiyi-hook`) | <= 450 LOC |
 | `crates/shiyi-cli` | CLI binary (`shiyi`) | <= 300 LOC |
@@ -26,7 +27,7 @@ Tests are bounded by per-test size and dynamic per-crate count rather than a fla
 
 - **Single test function**: every `#[test]` / `#[tokio::test]` function (across both `tests/` and `src/`) must be `<= 160` LOC.
 - **Test count per crate (dynamic)**: `<= 2 + min(actual_prod_loc, prod_budget) // 300`.
-  - Under current budgets, maximum counts are: `shiyi-core <= 12`, `shiyi-audit <= 3`, `shiyid <= 6`, `shiyi-oauth <= 4`, `shiyi-telemetry <= 3`, `shiyi-embed <= 3`, `shiyi-client <= 4`, `shiyi-hook-gw <= 3`, `shiyi-cli <= 3`.
+  - Under current budgets, maximum counts are: `shiyi-core <= 12`, `shiyi-audit <= 3`, `shiyid <= 6`, `shiyi-oauth <= 4`, `shiyi-telemetry <= 3`, `shiyi-embed <= 3`, `shiyi-mcp <= 4`, `shiyi-client <= 4`, `shiyi-hook-gw <= 3`, `shiyi-cli <= 3`.
   - Capping the input at `prod_budget` prevents bloated production code from unlocking extra test slots.
 - **Test helper/fixture code**: non-test lines in `crates/<crate>/tests/**/*.rs` must be `<= 120` LOC per crate to prevent hiding test logic outside `#[test]` bodies.
 

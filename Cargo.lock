@@ -1193,6 +1193,7 @@ dependencies = [
  "shiyi-audit",
  "shiyi-client",
  "shiyi-core",
+ "shiyi-mcp",
  "tokio",
 ]
 
@@ -1243,6 +1244,23 @@ dependencies = [
  "serde_json",
  "shiyi-client",
  "shiyi-core",
+ "shiyi-mcp",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "shiyi-mcp"
+version = "0.0.0-dev"
+dependencies = [
+ "axum",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "shiyi-audit",
+ "shiyi-client",
+ "shiyi-core",
+ "shiyi-telemetry",
  "tempfile",
  "tokio",
 ]
@@ -1285,6 +1303,7 @@ dependencies = [
  "shiyi-audit",
  "shiyi-core",
  "shiyi-embed",
+ "shiyi-mcp",
  "shiyi-oauth",
  "shiyi-telemetry",
  "subtle",

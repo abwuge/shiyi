@@ -1,13 +1,16 @@
+//! Shared MCP JSON-RPC handler, unified client config (.env + client.json), and stdio bridge.
+
+pub mod config;
+pub mod stdio;
+
 use std::{sync::OnceLock, time::Instant};
 
 use serde_json::{Value, json};
+use shiyi_audit::{AuditOptions, ORGANIZE_SKILL, audit_memory};
 use shiyi_core::{
     ActorRole, BatchProposalRequest, ClaimStatus, DEFAULT_NAMESPACE, MemoryEngine, ResolveContext,
     ResolveEvent, text::now_ms,
 };
-
-use shiyi_audit::{AuditOptions, ORGANIZE_SKILL, audit_memory};
-use shiyi_oauth::OAUTH_SCOPE;
 use shiyi_telemetry::{
     InvocationLogger, InvocationQuery, InvocationRecord, summarize_resolve_plan,
 };
@@ -20,7 +23,7 @@ pub fn handle_mcp_request(
     engine: &MemoryEngine,
     invocations: Option<&InvocationLogger>,
     caller_id: &str,
-    oauth_enabled: bool,
+    oauth_scope: Option<&str>,
     body: Value,
 ) -> Option<Value> {
     let id = body.get("id").cloned();
@@ -37,7 +40,7 @@ pub fn handle_mcp_request(
             "instructions": MCP_INSTRUCTIONS
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tool_definitions(oauth_enabled) })),
+        "tools/list" => Ok(json!({ "tools": tool_definitions(oauth_scope) })),
         "tools/call" => handle_tool_call(engine, invocations, caller_id, &params),
         _ => Err((-32601, format!("method not found: {method}"))),
     };
@@ -49,15 +52,15 @@ pub fn handle_mcp_request(
     })
 }
 
-fn tool_definitions(oauth_enabled: bool) -> Vec<Value> {
+fn tool_definitions(oauth_scope: Option<&str>) -> Vec<Value> {
     let mut tools = TOOL_SCHEMAS
         .get_or_init(|| {
             serde_json::from_str(include_str!("../assets/mcp_tools.json"))
                 .expect("valid mcp_tools.json")
         })
         .clone();
-    if oauth_enabled {
-        let schemes = json!([{ "type": "oauth2", "scopes": [OAUTH_SCOPE] }]);
+    if let Some(scope) = oauth_scope {
+        let schemes = json!([{ "type": "oauth2", "scopes": [scope] }]);
         for tool in &mut tools {
             tool["securitySchemes"] = schemes.clone();
             tool["_meta"] = json!({ "securitySchemes": schemes });

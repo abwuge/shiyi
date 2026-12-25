@@ -8,9 +8,8 @@ use std::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use shiyi_client::{RemoteConfig, ShiyiClient};
-use shiyi_core::{
-    ContextAction, DEFAULT_NAMESPACE, EventKind, MemoryEngine, ResolveContext, ResolveEvent, Scope,
-};
+use shiyi_core::{ContextAction, EventKind, MemoryEngine, ResolveContext, ResolveEvent, Scope};
+use shiyi_mcp::config::{ClientConfigOverrides, home_shiyi_dir, load_client_config};
 
 const SESSION_START_GUIDE: &str = include_str!("../assets/session_start.md");
 
@@ -64,15 +63,6 @@ struct ToolCallPayload {
     args: Value,
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct HookConfigFile {
-    url: Option<String>,
-    token: Option<String>,
-    db_path: Option<String>,
-    namespace: Option<String>,
-    resolve_timeout_ms: Option<u64>,
-}
-
 fn parse_cli_args() -> (HostKind, String) {
     let (mut host, mut event_arg) = (HostKind::Antigravity, String::new());
     let mut iter = env::args().skip(1);
@@ -121,60 +111,26 @@ async fn main() {
     println!("{output}");
 }
 
-fn home_dir() -> Option<PathBuf> {
-    env_non_empty("HOME")
-        .or_else(|| env_non_empty("USERPROFILE"))
-        .map(PathBuf::from)
-}
-
-fn env_non_empty(key: &str) -> Option<String> {
-    env::var(key).ok().filter(|v| !v.trim().is_empty())
-}
-
 fn default_state_dir(input: &HookInput) -> PathBuf {
     if !input.artifact_directory_path.is_empty() {
         return PathBuf::from(&input.artifact_directory_path).join("scratch/shiyi");
     }
-    home_dir()
-        .map(|h| h.join(".config/shiyi/state"))
-        .unwrap_or_else(|| env::temp_dir().join("shiyi-state"))
-}
-
-fn load_config_file() -> HookConfigFile {
-    env::var("SHIYI_CONFIG")
-        .ok()
-        .map(PathBuf::from)
-        .or_else(|| home_dir().map(|h| h.join(".config/shiyi/client.json")))
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    home_shiyi_dir().join("state")
 }
 
 fn build_client(input: &HookInput) -> Option<(ShiyiClient, String)> {
-    let cfg = load_config_file();
-    let ns = env_non_empty("SHIYI_NAMESPACE")
-        .or(cfg.namespace)
-        .unwrap_or_else(|| DEFAULT_NAMESPACE.into());
+    let cfg = load_client_config(&ClientConfigOverrides::default());
     let state_dir = default_state_dir(input);
-    let (env_url, env_db) = (env_non_empty("SHIYI_URL"), env_non_empty("SHIYI_DB"));
-    let url = env_url.or_else(|| env_db.is_none().then_some(cfg.url).flatten());
-    if let Some(base) = url.filter(|u| !u.trim().is_empty()) {
-        let mut r = RemoteConfig::new(base, env_non_empty("SHIYI_TOKEN").or(cfg.token), state_dir);
-        if let Some(ms) = env_non_empty("SHIYI_TIMEOUT_MS")
-            .and_then(|v| v.parse().ok())
-            .or(cfg.resolve_timeout_ms)
-        {
+    if let Some(base) = cfg.url {
+        let mut r = RemoteConfig::new(base, cfg.token, state_dir);
+        if let Some(ms) = cfg.resolve_timeout_ms {
             r.resolve_timeout_ms = ms;
         }
-        return ShiyiClient::remote(r).ok().map(|c| (c, ns));
+        return ShiyiClient::remote(r).ok().map(|c| (c, cfg.namespace));
     }
-    let db = env_db
-        .or(cfg.db_path)
-        .map(PathBuf::from)
-        .or_else(|| home_dir().map(|h| h.join(".config/shiyi/shiyi.db")))?;
     Some((
-        ShiyiClient::local(Arc::new(MemoryEngine::open(db).ok()?), state_dir),
-        ns,
+        ShiyiClient::local(Arc::new(MemoryEngine::open(cfg.db_path).ok()?), state_dir),
+        cfg.namespace,
     ))
 }
 

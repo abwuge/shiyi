@@ -1,25 +1,26 @@
-use std::{env, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 use shiyi_client::{RemoteConfig, ShiyiClient};
 use shiyi_core::{
     ActorRole, BatchProposalRequest, ClaimDraft, ClaimKind, ClaimStatus, Conditions,
-    DEFAULT_NAMESPACE, DirectiveLevel, EventKind, EvidenceInput, MemoryEngine, ProposalInput,
-    ProposalOp, ResolveContext, ResolveEvent, Scope, SourceKind,
+    DirectiveLevel, EventKind, EvidenceInput, MemoryEngine, ProposalInput, ProposalOp,
+    ResolveContext, ResolveEvent, Scope, SourceKind,
 };
+use shiyi_mcp::config::{ClientConfigOverrides, load_client_config};
 
 #[derive(Parser)]
 #[command(name = "shiyi", version = shiyi_core::VERSION, about = "Shiyi (拾遗) agent memory CLI")]
 struct Cli {
-    #[arg(long, env = "SHIYI_URL")]
+    #[arg(long)]
     url: Option<String>,
-    #[arg(long, env = "SHIYI_TOKEN")]
+    #[arg(long)]
     token: Option<String>,
-    #[arg(long, env = "SHIYI_DB")]
+    #[arg(long)]
     db: Option<PathBuf>,
-    #[arg(long, env = "SHIYI_NAMESPACE", default_value = DEFAULT_NAMESPACE)]
-    namespace: String,
+    #[arg(long)]
+    namespace: Option<String>,
     #[arg(long, env = "SHIYI_PROJECT")]
     project: Option<String>,
     #[command(subcommand)]
@@ -94,14 +95,9 @@ enum Cmd {
         #[arg(long)]
         undo_retention_days: Option<u64>,
     },
+    /// Run a stdio MCP server backed by ~/.config/shiyi/client.json, .env, or local SQLite
+    Mcp,
     Skill,
-}
-
-fn home_shiyi(sub: &str) -> PathBuf {
-    env::var("HOME")
-        .or_else(|_| env::var("USERPROFILE"))
-        .map(|h| PathBuf::from(h).join(".config").join("shiyi").join(sub))
-        .unwrap_or_else(|_| env::temp_dir().join("shiyi").join(sub))
 }
 
 fn print_json(val: impl Serialize) {
@@ -115,24 +111,39 @@ async fn main() {
         print!("{}", shiyi_audit::ORGANIZE_SKILL);
         return;
     }
-    let client = if let Some(url) = &cli.url {
-        let mut cfg = RemoteConfig::new(url, cli.token.clone(), home_shiyi("state"));
-        cfg.resolve_timeout_ms = 5000;
+    let overrides = ClientConfigOverrides {
+        url: cli.url,
+        token: cli.token,
+        db_path: cli.db,
+        namespace: cli.namespace,
+        timeout_ms: None,
+    };
+    if matches!(cli.cmd, Cmd::Mcp) {
+        if let Err(e) = shiyi_mcp::stdio::serve_stdio(overrides).await {
+            eprintln!("shiyi mcp error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let resolved = load_client_config(&overrides);
+    let client = if let Some(url) = resolved.url {
+        let mut cfg = RemoteConfig::new(url, resolved.token, resolved.state_dir);
+        cfg.resolve_timeout_ms = resolved.resolve_timeout_ms.unwrap_or(5000);
         ShiyiClient::remote(cfg).expect("init remote client")
     } else {
-        let db = cli.db.clone().unwrap_or_else(|| home_shiyi("shiyi.db"));
         ShiyiClient::local(
-            Arc::new(MemoryEngine::open(db).expect("open db")),
-            home_shiyi("state"),
+            Arc::new(MemoryEngine::open(&resolved.db_path).expect("open db")),
+            resolved.state_dir,
         )
     };
+    let ns = resolved.namespace;
     let scope = Scope {
-        namespace: cli.namespace.clone(),
+        namespace: ns.clone(),
         project: cli.project.clone(),
         ..Scope::default()
     };
 
-    match &cli.cmd {
+    match cli.cmd {
         Cmd::Propose {
             title,
             cue,
@@ -146,20 +157,21 @@ async fn main() {
             keyword,
             reason,
         } => {
-            let source_kind = SourceKind::parse(source);
+            let source_kind = SourceKind::parse(&source);
             let mut conditions = Conditions {
-                always_boot: *boot,
+                always_boot: boot,
                 ..Conditions::default()
             };
             if let Some(t) = tool {
                 conditions.event_kinds.push(EventKind::ToolCall);
-                conditions.tools.push(t.clone());
+                conditions.tools.push(t);
             }
             if let Some(k) = keyword {
-                conditions.keywords.push(k.clone());
+                conditions.keywords.push(k);
             }
+            let summary = format!("CLI proposal: {title}");
             let req = BatchProposalRequest {
-                namespace: cli.namespace.clone(),
+                namespace: ns,
                 actor_role: if source_kind == SourceKind::UserExplicit {
                     ActorRole::User
                 } else {
@@ -170,24 +182,24 @@ async fn main() {
                 proposals: vec![ProposalInput {
                     op: ProposalOp::Create {
                         draft: ClaimDraft {
-                            key: key.clone(),
+                            key,
                             scope,
-                            kind: ClaimKind::parse(kind),
+                            kind: ClaimKind::parse(&kind),
                             source_kind,
-                            directive_level: DirectiveLevel::parse(directive),
-                            title: title.clone(),
-                            cue: cue.clone(),
-                            body: body.clone(),
+                            directive_level: DirectiveLevel::parse(&directive),
+                            title,
+                            cue,
+                            body,
                             conditions,
-                            priority: if *boot { 10 } else { 50 },
+                            priority: if boot { 10 } else { 50 },
                             valid_from_ms: None,
                             valid_until_ms: None,
                         },
                     },
-                    reason: reason.clone(),
+                    reason,
                     evidences: vec![EvidenceInput {
                         source_kind,
-                        summary: format!("CLI proposal: {title}"),
+                        summary,
                         origin_id: None,
                         derived_from_id: None,
                         observed_at_ms: None,
@@ -208,38 +220,31 @@ async fn main() {
                 ..ResolveContext::default()
             };
             let ev = ResolveEvent {
-                kind: EventKind::parse(event),
-                text: text.clone(),
-                tool_name: tool.clone(),
+                kind: EventKind::parse(&event),
+                text,
+                tool_name: tool,
                 ..ResolveEvent::default()
             };
-            print_json(client.resolve_and_pack(session, 0, &ctx, ev).await);
+            print_json(client.resolve_and_pack(&session, 0, &ctx, ev).await);
         }
         Cmd::Search {
             query,
             prefix,
             limit,
-        } => {
-            print_json(
-                client
-                    .search(
-                        &cli.namespace,
-                        cli.project.as_deref(),
-                        prefix.as_deref(),
-                        query,
-                        *limit,
-                    )
-                    .await
-                    .expect("search failed"),
-            );
-        }
+        } => print_json(
+            client
+                .search(
+                    &ns,
+                    cli.project.as_deref(),
+                    prefix.as_deref(),
+                    &query,
+                    limit,
+                )
+                .await
+                .expect("search failed"),
+        ),
         Cmd::Get { id_or_key } => {
-            print_json(
-                client
-                    .get_claim(id_or_key, &cli.namespace)
-                    .await
-                    .expect("get failed"),
-            );
+            print_json(client.get_claim(&id_or_key, &ns).await.expect("get failed"))
         }
         Cmd::Explain { query, event_id } => {
             let ctx = ResolveContext {
@@ -248,19 +253,17 @@ async fn main() {
             };
             print_json(
                 client
-                    .explain(query, &ctx, event_id.as_deref())
+                    .explain(&query, &ctx, event_id.as_deref())
                     .await
                     .expect("explain failed"),
             );
         }
-        Cmd::UndoBatch { batch_id, reason } => {
-            print_json(
-                client
-                    .undo_batch(batch_id, "shiyi-cli", reason)
-                    .await
-                    .expect("undo failed"),
-            );
-        }
+        Cmd::UndoBatch { batch_id, reason } => print_json(
+            client
+                .undo_batch(&batch_id, "shiyi-cli", &reason)
+                .await
+                .expect("undo failed"),
+        ),
         Cmd::Lifecycle {
             claim_id,
             action,
@@ -273,21 +276,19 @@ async fn main() {
             };
             print_json(
                 client
-                    .transition_status(claim_id, status, ActorRole::User, "shiyi-cli", reason)
+                    .transition_status(&claim_id, status, ActorRole::User, "shiyi-cli", &reason)
                     .await
                     .expect("lifecycle failed"),
             );
         }
         Cmd::Maintain {
             undo_retention_days,
-        } => {
-            print_json(
-                client
-                    .maintain(*undo_retention_days)
-                    .await
-                    .expect("maintain failed"),
-            );
-        }
-        Cmd::Skill => unreachable!(),
+        } => print_json(
+            client
+                .maintain(undo_retention_days)
+                .await
+                .expect("maintain failed"),
+        ),
+        Cmd::Mcp | Cmd::Skill => unreachable!(),
     }
 }

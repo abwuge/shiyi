@@ -18,4 +18,5 @@ serde_json.workspace = true
 shiyi-audit = { path = "../shiyi-audit" }
 shiyi-client = { path = "../shiyi-client" }
 shiyi-core = { path = "../shiyi-core" }
+shiyi-mcp = { path = "../shiyi-mcp" }
 tokio.workspace = true

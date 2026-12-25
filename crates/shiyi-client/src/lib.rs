@@ -414,7 +414,7 @@ impl ShiyiClient {
     }
 }
 
-fn should_bypass_proxy(base_url: &str) -> bool {
+pub fn should_bypass_proxy(base_url: &str) -> bool {
     let Some(h) = Url::parse(base_url)
         .ok()
         .and_then(|u| u.host_str().map(str::to_string))

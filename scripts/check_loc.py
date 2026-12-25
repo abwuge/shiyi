@@ -25,6 +25,7 @@ PROD_LOC_BUDGETS: dict[str, int] = {
     "shiyi-oauth": 600,
     "shiyi-telemetry": 450,
     "shiyi-embed": 300,
+    "shiyi-mcp": 750,
     "shiyi-client": 750,
     "shiyi-hook-gw": 450,
     "shiyi-cli": 300,

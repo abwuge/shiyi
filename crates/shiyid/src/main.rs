@@ -1,5 +1,4 @@
 mod auth;
-mod mcp;
 
 use std::{convert::Infallible, net::SocketAddr, path::PathBuf, sync::Arc, time::Instant};
 
@@ -26,15 +25,13 @@ use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 
 use shiyi_audit::{AuditOptions, audit_memory};
 use shiyi_embed::{EmbeddingConfig, OpenAiEmbedder};
-use shiyi_oauth::{OAuth, random_token};
+use shiyi_mcp::handle_mcp_request;
+use shiyi_oauth::{OAUTH_SCOPE, OAuth, random_token};
 use shiyi_telemetry::{
     InvocationLogger, InvocationQuery, InvocationRecord, summarize_resolve_plan,
 };
 
-use crate::{
-    auth::{AuthGuard, CallerIdentity},
-    mcp::handle_mcp_request,
-};
+use crate::auth::{AuthGuard, CallerIdentity};
 
 #[derive(Parser)]
 #[command(name = "shiyid", version = shiyi_core::VERSION, about = "Centralized Shiyi (拾遗) memory server")]
@@ -722,7 +719,13 @@ async fn mcp_post(
         c.caller_id,
     );
     match tokio::task::spawn_blocking(move || {
-        handle_mcp_request(&eng, inv.as_deref(), &cid, oauth, body)
+        handle_mcp_request(
+            &eng,
+            inv.as_deref(),
+            &cid,
+            oauth.then_some(OAUTH_SCOPE),
+            body,
+        )
     })
     .await
     {

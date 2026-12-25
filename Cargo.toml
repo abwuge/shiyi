@@ -7,6 +7,7 @@ members = [
     "crates/shiyi-oauth",
     "crates/shiyi-telemetry",
     "crates/shiyi-embed",
+    "crates/shiyi-mcp",
     "crates/shiyid",
     "crates/shiyi-hook-gw",
     "crates/shiyi-cli",
