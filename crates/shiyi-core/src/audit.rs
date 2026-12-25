@@ -11,8 +11,7 @@ use crate::{
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-/// Canonical pure-English memory organization skill embedded directly in Shiyi binaries.
-pub const ORGANIZE_SKILL: &str = include_str!("../assets/SKILL.md");
+pub use crate::ORGANIZE_SKILL;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]

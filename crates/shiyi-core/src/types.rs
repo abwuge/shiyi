@@ -13,6 +13,7 @@ pub const DEFAULT_UNDO_RETENTION_DAYS: u64 = 30;
 
 #[derive(Debug, Error)]
 pub enum CoreError {
+    #[cfg(feature = "engine")]
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
     #[error("serialization error: {0}")]

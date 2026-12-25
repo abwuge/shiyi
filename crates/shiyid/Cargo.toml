@@ -12,14 +12,14 @@ axum.workspace = true
 base64.workspace = true
 clap.workspace = true
 getrandom.workspace = true
-reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-shiyi-core = { path = "../shiyi-core" }
+shiyi-core = { path = "../shiyi-core", features = ["engine", "embed"] }
 subtle.workspace = true
 tokio.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+reqwest.workspace = true
 tempfile = "3.20"

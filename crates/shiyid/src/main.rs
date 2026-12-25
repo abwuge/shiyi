@@ -1,5 +1,4 @@
 mod auth;
-mod embed;
 mod oauth;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
@@ -14,11 +13,15 @@ use axum::{
 };
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
-use shiyi_core::{MemoryEngine, mcp::handle_mcp_request, telemetry::InvocationLogger};
+use shiyi_core::{
+    MemoryEngine,
+    embed::{EmbeddingConfig, OpenAiEmbedder},
+    mcp::handle_mcp_request,
+    telemetry::InvocationLogger,
+};
 
 use crate::{
     auth::{AuthGuard, CallerIdentity},
-    embed::{EmbeddingConfig, OpenAiEmbedder},
     oauth::{OAUTH_SCOPE, OAuth, random_token},
 };
 

@@ -4,9 +4,9 @@ use std::{
     time::Duration,
 };
 
+use crate::{CoreError, Embedder, Result, VERSION};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use shiyi_core::{CoreError, Embedder, Result};
 use tokio::runtime::Handle;
 
 const CACHE_CAPACITY: usize = 256;
@@ -83,7 +83,7 @@ pub struct OpenAiEmbedder {
 impl OpenAiEmbedder {
     pub fn new(cfg: EmbeddingConfig, runtime: Handle) -> Result<Self> {
         let http = Client::builder()
-            .user_agent(format!("shiyid/{}", shiyi_core::VERSION))
+            .user_agent(format!("shiyi/{VERSION}"))
             .pool_idle_timeout(Duration::from_secs(90))
             .build()
             .map_err(|e| CoreError::Validation(format!("init embedding http client: {e}")))?;
