@@ -257,38 +257,38 @@ impl MemoryEngine {
                     continue;
                 };
                 namespace = current.scope.namespace.clone();
-                let mut err = None;
-                let mut restored = if current.status == ClaimStatus::Purged {
-                    err = Some("claim was permanently purged");
-                    None
+                let res: std::result::Result<Claim, &str> = if current.status == ClaimStatus::Purged {
+                    Err("claim was permanently purged")
                 } else if current.rev != after_rev as u64 {
-                    err = Some("modified after batch; subsequent edit preserved");
-                    None
+                    Err("modified after batch; subsequent edit preserved")
                 } else if let Some(prev) = before_json {
-                    Some(serde_json::from_str::<Claim>(&prev)?)
+                    Ok(serde_json::from_str::<Claim>(&prev)?)
                 } else if before_rev.is_none() {
-                    let mut archived = current.clone();
-                    archived.status = ClaimStatus::Archived;
-                    Some(archived)
+                    Ok(Claim { status: ClaimStatus::Archived, ..current.clone() })
                 } else {
-                    err = Some("snapshot pruned past retention window");
-                    None
+                    Err("snapshot pruned past retention window")
                 };
-                if let Some(reason) = err {
-                    conflicts.push(UndoConflict {
-                        claim_id,
-                        expected_rev: after_rev as u64,
-                        current_rev: current.rev,
-                        reason: reason.into(),
-                    });
-                    continue;
-                }
-                let restored = restored.as_mut().unwrap();
+                let mut restored = match res {
+                    Ok(c) => c,
+                    Err(reason) => {
+                        conflicts.push(UndoConflict {
+                            claim_id, expected_rev: after_rev as u64,
+                            current_rev: current.rev, reason: reason.into(),
+                        });
+                        continue;
+                    }
+                };
                 (restored.rev, restored.updated_at_ms, restored.updated_by) =
                     (current.rev + 1, now, actor_id.into());
-                upsert_claim_row(tx, restored)?;
-                record_mutation(tx, &actx, "undo", Some(&current), restored, false)?;
-                reverted.push(restored.id.clone());
+                persist_claim(
+                    tx,
+                    &actx,
+                    Some(&current),
+                    &restored,
+                    self.embedder.as_deref(),
+                    "undo",
+                )?;
+                reverted.push(restored.id);
             }
             Ok(UndoBatchResult {
                 batch_id: batch_id.into(), undo_batch_id,
@@ -452,16 +452,28 @@ fn load_editable(
     Ok(Ok(c))
 }
 
-fn persist_new_claim(
+fn persist_claim(
     tx: &Connection,
     actx: &AuditCtx<'_>,
+    before: Option<&Claim>,
     claim: &Claim,
     embedder: Option<&dyn Embedder>,
     op_kind: &str,
 ) -> Result<()> {
     upsert_claim_row(tx, claim)?;
-    maybe_store_embedding(tx, claim, embedder)?;
-    record_mutation(tx, actx, op_kind, None, claim, false)
+    if before.is_some() {
+        tx.execute(
+            "DELETE FROM claim_embeddings WHERE claim_id = ?1",
+            params![&claim.id],
+        )?;
+    }
+    if claim.status == ClaimStatus::Active
+        && let Some(e) = embedder
+        && let Ok(vec) = e.embed(&claim_embedding_text(&claim.title, &claim.cue, &claim.body))
+    {
+        let _ = store_embedding_row(tx, &claim.id, e.model_id(), &vec)?;
+    }
+    record_mutation(tx, actx, op_kind, before, claim, false)
 }
 
 fn supersede_existing(
@@ -472,7 +484,7 @@ fn supersede_existing(
     embedder: Option<&dyn Embedder>,
 ) -> Result<()> {
     apply_status_transition(tx, actx, old, ClaimStatus::Superseded)?;
-    persist_new_claim(tx, actx, new_claim, embedder, "create")?;
+    persist_claim(tx, actx, None, new_claim, embedder, "create")?;
     add_edge(tx, &new_claim.id, &old.id, "supersedes", actx.now)
 }
 
@@ -529,7 +541,7 @@ fn apply_proposal(
                 if claim.source_kind < existing.source_kind {
                     let mut conflicted = claim;
                     conflicted.status = ClaimStatus::Conflicted;
-                    persist_new_claim(tx, actx, &conflicted, None, "conflict")?;
+                    persist_claim(tx, actx, None, &conflicted, None, "conflict")?;
                     add_edge(tx, &conflicted.id, &existing.id, "conflicts_with", actx.now)?;
                     return finish(
                         ProposalVerdict::Deferred,
@@ -541,7 +553,7 @@ fn apply_proposal(
                 supersede_existing(tx, actx, &existing, &claim, embedder)?;
                 return accept(format!("superseded claim {}", existing.id), &claim);
             }
-            persist_new_claim(tx, actx, &claim, embedder, "create")?;
+            persist_claim(tx, actx, None, &claim, embedder, "create")?;
             accept("created".into(), &claim)
         }
         ProposalOp::Update {
@@ -606,9 +618,7 @@ fn apply_proposal(
             }
             (next.rev, next.updated_at_ms, next.updated_by) =
                 (current.rev + 1, actx.now, actx.actor_id.into());
-            upsert_claim_row(tx, &next)?;
-            maybe_store_embedding(tx, &next, embedder)?;
-            record_mutation(tx, actx, "update", Some(&current), &next, false)?;
+            persist_claim(tx, actx, Some(&current), &next, embedder, "update")?;
             accept("updated".into(), &next)
         }
         ProposalOp::Supersede {
@@ -835,15 +845,6 @@ fn store_embedding_row(
         params![claim_id, model_id, vec.len() as i64, f64::from(scale), bytes],
     )?;
     Ok(true)
-}
-
-fn maybe_store_embedding(tx: &Connection, claim: &Claim, emb: Option<&dyn Embedder>) -> Result<()> {
-    if let Some(e) = emb
-        && let Ok(vec) = e.embed(&claim_embedding_text(&claim.title, &claim.cue, &claim.body))
-    {
-        let _ = store_embedding_row(tx, &claim.id, e.model_id(), &vec)?;
-    }
-    Ok(())
 }
 
 fn reaches_supersedes(tx: &Connection, start: &str, target: &str) -> Result<bool> {

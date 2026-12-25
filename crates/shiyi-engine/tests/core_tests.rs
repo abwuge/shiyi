@@ -428,6 +428,40 @@ fn hybrid_semantic_recall_backfill_and_google_key_redaction() {
         embedder.calls.load(std::sync::atomic::Ordering::SeqCst),
         calls_before
     );
+
+    // Updating to unrelated content shifts embedding; undo restores original semantic recall.
+    let claim_id = found[0].id.clone();
+    let upd = engine
+        .submit_batch(&mk_batch(
+            ActorRole::User,
+            "hxwu",
+            vec![mk_prop(
+                ProposalOp::Update {
+                    claim_id,
+                    expected_rev: Some(1),
+                    title: Some("Unrelated note".into()),
+                    cue: Some("Totally different topic.".into()),
+                    body: Some("No network terms here.".into()),
+                    scope: None,
+                    conditions: None,
+                    directive_level: None,
+                    priority: None,
+                    valid_until_ms: None,
+                },
+                "overwrite",
+            )],
+        ))
+        .unwrap();
+    assert!(
+        engine
+            .search("default", None, None, "网关超时", 5)
+            .unwrap()
+            .is_empty()
+    );
+    engine.undo_batch(&upd.batch_id, "hxwu", "revert").unwrap();
+    let restored = engine.search("default", None, None, "网关超时", 5).unwrap();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].key, "ops/caddy-timeout");
 }
 
 #[test]
