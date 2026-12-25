@@ -503,25 +503,86 @@ verify_checksum() {
   [ "$actual" = "$expected" ] || die "Checksum mismatch for ${archive_name}: expected ${expected}, got ${actual}"
 }
 
+detect_server_target() {
+  os="$(uname -s)"
+  arch="$(uname -m)"
+  if [ "$os" != "Linux" ]; then
+    die "Prebuilt shiyid server binaries are only published for Linux (x86_64/aarch64). On ${os}, run Docker: ghcr.io/${REPO}"
+  fi
+  case "$arch" in
+    arm64|aarch64) printf 'aarch64-unknown-linux-gnu' ;;
+    x86_64|amd64)  printf 'x86_64-unknown-linux-gnu' ;;
+    *)             die "Unsupported Linux server architecture: $arch" ;;
+  esac
+}
+
+detect_saved_local_mode() {
+  if [ "$LOCAL_MODE" -eq 1 ] || [ "$URL_SET" -eq 1 ] || [ -n "$URL" ] || [ "$INIT_SERVER" -eq 1 ]; then
+    return 0
+  fi
+  cfg_path="${CONFIG_DIR}/client.json"
+  if [ -f "$cfg_path" ]; then
+    saved_u="$(read_json_string "$cfg_path" url)"
+    saved_db="$(read_json_string "$cfg_path" db_path)"
+    if [ -z "$saved_u" ] && [ -n "$saved_db" ]; then
+      LOCAL_MODE=1
+      return 0
+    fi
+  fi
+  if [ -x "${BIN_DIR}/shiyi" ]; then
+    if "${BIN_DIR}/shiyi" --version 2>/dev/null | grep -q '(local)'; then
+      LOCAL_MODE=1
+    fi
+  fi
+}
+
+install_archive_binary() {
+  tag="$1"
+  archive_name="$2"
+  bin_name="$3"
+  base_url="https://github.com/${REPO}/releases/download/${tag}"
+  sums_path="${TMP_DIR}/SHA256SUMS.txt"
+
+  if [ ! -f "$sums_path" ]; then
+    curl -fsSL "${base_url}/SHA256SUMS.txt" -o "$sums_path"
+  fi
+
+  printf 'Downloading %s (%s)...\n' "$archive_name" "$tag"
+  curl -fsSL "${base_url}/${archive_name}" -o "${TMP_DIR}/${archive_name}"
+  verify_checksum "$archive_name" "${TMP_DIR}/${archive_name}" "$sums_path"
+
+  extract_dir="${TMP_DIR}/extract-${bin_name}"
+  rm -rf "$extract_dir"
+  mkdir -p "$extract_dir" "$BIN_DIR"
+  tar -xzf "${TMP_DIR}/${archive_name}" -C "$extract_dir"
+  [ -f "${extract_dir}/${bin_name}" ] || die "Expected binary '${bin_name}' missing from ${archive_name}"
+  cp "${extract_dir}/${bin_name}" "${BIN_DIR}/${bin_name}"
+  chmod 0755 "${BIN_DIR}/${bin_name}"
+}
+
 install_binaries() {
   tag="$1"
   target="$2"
-  archive_name="shiyi-${target}.tar.gz"
-  base_url="https://github.com/${REPO}/releases/download/${tag}"
+  need_client=1
+  if [ "$INIT_SERVER" -eq 1 ] && [ -z "$CLIENT" ] && [ -z "$URL" ] && [ "$LOCAL_MODE" -eq 0 ]; then
+    need_client=0
+  fi
 
-  printf 'Downloading Shiyi %s (%s)...\n' "$tag" "$target"
-  curl -fsSL "${base_url}/${archive_name}" -o "${TMP_DIR}/${archive_name}"
-  curl -fsSL "${base_url}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
-  verify_checksum "$archive_name" "${TMP_DIR}/${archive_name}" "${TMP_DIR}/SHA256SUMS.txt"
+  if [ "$need_client" -eq 1 ]; then
+    if [ "$LOCAL_MODE" -eq 1 ]; then
+      install_archive_binary "$tag" "shiyi-local-${target}.tar.gz" "shiyi"
+      printf 'Installed standalone local shiyi to %s/shiyi\n' "$BIN_DIR"
+    else
+      install_archive_binary "$tag" "shiyi-${target}.tar.gz" "shiyi"
+      printf 'Installed remote client shiyi to %s/shiyi\n' "$BIN_DIR"
+    fi
+  fi
 
-  tar -xzf "${TMP_DIR}/${archive_name}" -C "${TMP_DIR}"
-  mkdir -p "$BIN_DIR"
-  for bin in shiyi shiyid; do
-    [ -f "${TMP_DIR}/${bin}" ] || die "Expected binary '${bin}' missing from archive"
-    cp "${TMP_DIR}/${bin}" "${BIN_DIR}/${bin}"
-    chmod 0755 "${BIN_DIR}/${bin}"
-  done
-  printf 'Installed shiyi and shiyid to %s\n' "$BIN_DIR"
+  if [ "$INIT_SERVER" -eq 1 ]; then
+    srv_target="$(detect_server_target)"
+    install_archive_binary "$tag" "shiyid-${srv_target}.tar.gz" "shiyid"
+    printf 'Installed shiyid server to %s/shiyid\n' "$BIN_DIR"
+  fi
 }
 
 write_client_config() {
@@ -823,6 +884,7 @@ main() {
   tag="$(resolve_version)"
   target_ver="$(normalize_ver "$tag")"
   installed_ver="$(detect_installed_version)"
+  detect_saved_local_mode
 
   manifest_path=""
   if [ -n "$installed_ver" ] && ver_lt "$installed_ver" "$target_ver"; then

@@ -231,11 +231,34 @@ if ($Local) {
     $Token = ''
 }
 
+if ($Server) {
+    throw "Prebuilt shiyid server binaries are only published for Linux (x86_64/aarch64). On Windows, run Docker: docker run -d --name shiyid -p 7420:7420 -v shiyi-data:/var/lib/shiyi ghcr.io/$Repo"
+}
+
+if (-not $Local -and -not $Url) {
+    $preCfgPath = Join-Path $ConfigDir 'client.json'
+    if (Test-Path $preCfgPath) {
+        try {
+            $preCfg = Get-Content -Path $preCfgPath -Raw | ConvertFrom-Json
+            if (-not $preCfg.url -and $preCfg.db_path) { $Local = $true }
+        } catch {}
+    }
+    if (-not $Local) {
+        $existingExe = Join-Path $BinDir 'shiyi.exe'
+        if (Test-Path $existingExe) {
+            try {
+                $verOut = (& $existingExe --version 2>$null | Select-Object -First 1)
+                if ($verOut -match '\(local\)') { $Local = $true }
+            } catch {}
+        }
+    }
+}
+
 $target = 'x86_64-pc-windows-msvc'
 $tag = Resolve-ShiyiVersion
 $targetVer = Normalize-Version $tag
 $installedVer = Detect-InstalledVersion
-$archiveName = "shiyi-$target.zip"
+$archiveName = if ($Local) { "shiyi-local-$target.zip" } else { "shiyi-$target.zip" }
 $baseUrl = "https://github.com/$Repo/releases/download/$tag"
 
 $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("shiyi-install-" + [Guid]::NewGuid().ToString('N'))
@@ -263,14 +286,16 @@ try {
     Expand-Archive -Path $archivePath -DestinationPath $extractDir -Force
 
     New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
-    foreach ($bin in @('shiyi.exe', 'shiyid.exe')) {
-        $src = Join-Path $extractDir $bin
-        if (-not (Test-Path $src)) {
-            throw "Expected binary '$bin' missing from archive"
-        }
-        Copy-Item -Path $src -Destination (Join-Path $BinDir $bin) -Force
+    $src = Join-Path $extractDir 'shiyi.exe'
+    if (-not (Test-Path $src)) {
+        throw "Expected binary 'shiyi.exe' missing from archive"
     }
-    Write-Host "Installed shiyi.exe and shiyid.exe to $BinDir"
+    Copy-Item -Path $src -Destination (Join-Path $BinDir 'shiyi.exe') -Force
+    if ($Local) {
+        Write-Host "Installed standalone local shiyi.exe to $BinDir"
+    } else {
+        Write-Host "Installed remote client shiyi.exe to $BinDir"
+    }
     Ensure-UserPath -Dir $BinDir
 
     if ($manifestPath -and $installedVer -and (Compare-SemVer $installedVer $targetVer) -lt 0) {
@@ -420,26 +445,6 @@ try {
             Write-Utf8File -Path $cfgToml -Content ($existing + $block)
             Write-Host "Added [mcp_servers.shiyi] (stdio bridge via shiyi mcp) to $cfgToml"
         }
-    }
-
-    if ($Server) {
-        $envPath = Join-Path $ConfigDir 'server.env'
-        if (Test-Path $envPath) {
-            Write-Host "Server env already exists at $envPath; left unchanged."
-        } else {
-            $initOut = (& (Join-Path $BinDir 'shiyid.exe') init) -join "`n"
-            $template = @"
-$initOut
-# SHIYI_PUBLIC_BASE_URL=https://shiyi.example.com
-# SHIYI_TRUST_PROXY=true
-# SHIYI_EMBEDDING_URL=https://generativelanguage.googleapis.com/v1beta/openai/embeddings
-# SHIYI_EMBEDDING_API_KEY=
-# SHIYI_EMBEDDING_MODEL=gemini-embedding-2
-"@
-            Write-Utf8File -Path $envPath -Content ($template + "`n")
-            Write-Host "Generated server credentials in $envPath"
-        }
-        Write-Host "Run Docker: docker run -d --name shiyid --env-file `"$envPath`" -p 7420:7420 -v shiyi-data:/var/lib/shiyi ghcr.io/$Repo"
     }
 
     Record-InstalledVersion -Ver $targetVer

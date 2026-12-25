@@ -17,12 +17,16 @@ Paste this prompt into your AI coding agent:
 
 > Set up Shiyi (https://github.com/abwuge/shiyi) as my long-term memory system.
 > - Ask whether I want local embedded SQLite mode or a self-hosted `shiyid` server (`ghcr.io/abwuge/shiyi` or the `shiyid` binary).
-> - Run `scripts/install.sh` (macOS/Linux) or `scripts/install.ps1` (Windows) to install `shiyi` and `shiyid`, and configure my current client (stdio MCP `shiyi mcp`, plus lifecycle hooks if supported).
-> - If deploying a server, initialize `SHIYI_API_TOKEN` and `SHIYI_OAUTH_PASSWORD` with `shiyid init` and ask before configuring optional embeddings or reverse-proxy settings.
+> - Run `scripts/install.sh` (macOS/Linux) or `scripts/install.ps1` (Windows) to install `shiyi` (thin remote client, or standalone `--local` build with embedded SQLite, embeddings, and invocation logging) and configure my current client (`shiyi mcp` + `shiyi hook`).
+> - If deploying a server, use `shiyid` on Linux (`install.sh --server`) or `ghcr.io/abwuge/shiyi` Docker image, initialize `SHIYI_API_TOKEN` and `SHIYI_OAUTH_PASSWORD` with `shiyid init`, and ask before configuring optional embeddings or reverse-proxy settings.
 
 ### Option B: Install Script
 
-Install `shiyi` and `shiyid` from the latest [GitHub Release](https://github.com/abwuge/shiyi/releases):
+Release artifacts are published as three dedicated packages on [GitHub Releases](https://github.com/abwuge/shiyi/releases):
+
+- **`shiyi`** (thin remote client, zero SQLite): macOS arm64, Linux gnu/musl (x86_64 & arm64), Windows x86_64
+- **`shiyi-local`** (full standalone local client, installed as `shiyi`, with embedded SQLite, optional embeddings, and invocation telemetry; no HTTP server or OAuth): macOS arm64, Linux gnu/musl (x86_64 & arm64), Windows x86_64
+- **`shiyid`** (centralized server): Linux gnu (x86_64 & arm64) + multi-arch Docker (`ghcr.io/abwuge/shiyi`)
 
 **macOS (Apple Silicon) / Linux:**
 
@@ -45,7 +49,7 @@ curl -fsSL https://raw.githubusercontent.com/abwuge/shiyi/main/scripts/install.s
   --local
 ```
 
-Bootstrap a self-hosted `shiyid` server (generates `~/.config/shiyi/server.env` via `shiyid init`):
+Bootstrap a self-hosted `shiyid` server on Linux (installs `shiyid` and generates `~/.config/shiyi/server.env` via `shiyid init`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/abwuge/shiyi/main/scripts/install.sh | sh -s -- --server

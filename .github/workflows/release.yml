@@ -26,11 +26,13 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04
+            server: true
           - target: x86_64-unknown-linux-musl
             os: ubuntu-22.04
             musl: true
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-22.04-arm
+            server: true
           - target: aarch64-unknown-linux-musl
             os: ubuntu-22.04-arm
             musl: true
@@ -57,65 +59,116 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-${{ matrix.target }}
-      - name: Build release binaries
+      - name: Build and package release archives (Unix)
+        if: runner.os != 'Windows'
         env:
           SHIYI_VERSION: ${{ steps.ver.outputs.version }}
           CC_x86_64_unknown_linux_musl: musl-gcc
           AR_x86_64_unknown_linux_musl: ar
           CC_aarch64_unknown_linux_musl: musl-gcc
           AR_aarch64_unknown_linux_musl: ar
-        run: cargo build --release --locked --target ${{ matrix.target }} --bins
-      - name: Verify built binary (Unix)
-        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
-          "target/${{ matrix.target }}/release/shiyi" --version
-          "target/${{ matrix.target }}/release/shiyi" skill >/dev/null
-          if [ "${{ matrix.musl }}" = "true" ]; then
-            if ldd "target/${{ matrix.target }}/release/shiyi" 2>&1 | grep -qiE 'libc\.so\.6|glibc'; then
-              echo "Expected static musl binary without glibc dependency" >&2
-              exit 1
+          target="${{ matrix.target }}"
+          checksum() {
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$1" > "$1.sha256"
+            else
+              shasum -a 256 "$1" > "$1.sha256"
             fi
+          }
+          check_musl() {
+            if [ "${{ matrix.musl }}" = "true" ]; then
+              if ldd "$1" 2>&1 | grep -qiE 'libc\.so\.6|glibc'; then
+                echo "Expected static musl binary without glibc dependency: $1" >&2
+                exit 1
+              fi
+            fi
+          }
+          pack_unix() {
+            archive_stem="$1"
+            bin_src="$2"
+            bin_name="$3"
+            stage="stage-${archive_stem}"
+            rm -rf "${stage}"
+            mkdir -p "${stage}"
+            cp "${bin_src}" "${stage}/${bin_name}"
+            cp LICENSE README.md "${stage}/"
+            tar -czf "${archive_stem}.tar.gz" -C "${stage}" "${bin_name}" LICENSE README.md
+            checksum "${archive_stem}.tar.gz"
+          }
+
+          # 1. Thin remote client (`shiyi`)
+          cargo build --release --locked --target "${target}" -p shiyi --bin shiyi
+          "target/${target}/release/shiyi" --version | grep -q '(remote)'
+          "target/${target}/release/shiyi" skill >/dev/null
+          check_musl "target/${target}/release/shiyi"
+          pack_unix "shiyi-${target}" "target/${target}/release/shiyi" "shiyi"
+
+          # 2. Full local standalone client (`shiyi-local`, installs as `shiyi`)
+          cargo build --release --locked --target "${target}" -p shiyi --features local --bin shiyi
+          "target/${target}/release/shiyi" --version | grep -q '(local)'
+          "target/${target}/release/shiyi" skill >/dev/null
+          check_musl "target/${target}/release/shiyi"
+          pack_unix "shiyi-local-${target}" "target/${target}/release/shiyi" "shiyi"
+
+          # 3. Server binary (`shiyid`, Linux gnu x86_64/aarch64 only)
+          if [ "${{ matrix.server }}" = "true" ]; then
+            cargo build --release --locked --target "${target}" -p shiyid --bin shiyid
+            "target/${target}/release/shiyid" --version
+            pack_unix "shiyid-${target}" "target/${target}/release/shiyid" "shiyid"
           fi
-      - name: Package release archive (Unix)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          stage="shiyi-${{ matrix.target }}"
-          mkdir -p "${stage}"
-          cp "target/${{ matrix.target }}/release/shiyi" "${stage}/"
-          cp "target/${{ matrix.target }}/release/shiyid" "${stage}/"
-          cp LICENSE README.md "${stage}/"
-          tar -czf "${stage}.tar.gz" -C "${stage}" shiyi shiyid LICENSE README.md
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "${stage}.tar.gz" > "${stage}.tar.gz.sha256"
-          else
-            shasum -a 256 "${stage}.tar.gz" > "${stage}.tar.gz.sha256"
-          fi
-      - name: Package release archive (Windows)
+      - name: Build and package release archives (Windows)
         if: runner.os == 'Windows'
+        env:
+          SHIYI_VERSION: ${{ steps.ver.outputs.version }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $stage = "shiyi-${{ matrix.target }}"
-          New-Item -ItemType Directory -Path $stage -Force | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/shiyi.exe" "$stage/"
-          Copy-Item "target/${{ matrix.target }}/release/shiyid.exe" "$stage/"
-          Copy-Item LICENSE, README.md "$stage/"
-          $archive = "$stage.zip"
-          Compress-Archive -Path "$stage/*" -DestinationPath $archive -Force
-          $hash = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          [System.IO.File]::WriteAllText("$archive.sha256", "$hash  $archive`n", [System.Text.UTF8Encoding]::new($false))
+          $target = '${{ matrix.target }}'
+          $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+          function Pack-Zip {
+            param([string]$Stem, [string]$BinSrc, [string]$BinName)
+            $stage = "stage-$Stem"
+            if (Test-Path $stage) { Remove-Item -Path $stage -Recurse -Force }
+            New-Item -ItemType Directory -Path $stage -Force | Out-Null
+            Copy-Item $BinSrc (Join-Path $stage $BinName)
+            Copy-Item LICENSE, README.md $stage
+            $archive = "$Stem.zip"
+            Compress-Archive -Path "$stage/*" -DestinationPath $archive -Force
+            $hash = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+            [System.IO.File]::WriteAllText("$archive.sha256", "$hash  $archive`n", $utf8)
+          }
+
+          # 1. Thin remote client (`shiyi`)
+          cargo build --release --locked --target $target -p shiyi --bin shiyi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $verRemote = & "target/$target/release/shiyi.exe" --version
+          if ($verRemote -notmatch '\(remote\)') { throw "Unexpected remote version: $verRemote" }
+          Pack-Zip -Stem "shiyi-$target" -BinSrc "target/$target/release/shiyi.exe" -BinName 'shiyi.exe'
+
+          # 2. Full local standalone client (`shiyi-local`, installs as `shiyi.exe`)
+          cargo build --release --locked --target $target -p shiyi --features local --bin shiyi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $verLocal = & "target/$target/release/shiyi.exe" --version
+          if ($verLocal -notmatch '\(local\)') { throw "Unexpected local version: $verLocal" }
+          Pack-Zip -Stem "shiyi-local-$target" -BinSrc "target/$target/release/shiyi.exe" -BinName 'shiyi.exe'
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
           path: |
             shiyi-${{ matrix.target }}.tar.gz
             shiyi-${{ matrix.target }}.tar.gz.sha256
+            shiyi-local-${{ matrix.target }}.tar.gz
+            shiyi-local-${{ matrix.target }}.tar.gz.sha256
+            shiyid-${{ matrix.target }}.tar.gz
+            shiyid-${{ matrix.target }}.tar.gz.sha256
             shiyi-${{ matrix.target }}.zip
             shiyi-${{ matrix.target }}.zip.sha256
+            shiyi-local-${{ matrix.target }}.zip
+            shiyi-local-${{ matrix.target }}.zip.sha256
 
   publish-release:
     name: Publish GitHub Release

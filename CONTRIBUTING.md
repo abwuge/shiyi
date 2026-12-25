@@ -10,9 +10,9 @@ Production Rust source lines (`crates/<crate>/src/**/*.rs`) are hard-capped per 
 
 | Crate | Responsibility | Hard Budget |
 |---|---|---:|
-| `crates/shiyi-core` | Synchronous SQLite WAL + FTS5 + CJK bigram + `i8` embedding core, governance, `resolve`/`explain`/`undo_batch`, health audit + embedded `SKILL.md`, invocation telemetry, and shared MCP JSON-RPC handler | <= 3,000 LOC |
-| `crates/shiyi` | Unified client binary (`shiyi`): lifecycle hook gateway (`shiyi hook`), stdio MCP bridge (`shiyi mcp`), unified `.env`/`client.json` config, dual-mode SDK, and delivery ledger | <= 300 LOC |
-| `crates/shiyid` | Centralized server binary (`shiyid`): Streamable HTTP `/mcp`, Bearer auth, OAuth 2.1 + PKCE + DCR, and OpenAI-compatible embedding adapter | <= 1,200 LOC |
+| `crates/shiyi-core` | Shared protocol types, secret redaction, and feature-gated (`engine`, `embed`) SQLite WAL + FTS5 + `i8` embedding core, governance, audit + `SKILL.md`, invocation telemetry, and MCP JSON-RPC handler | <= 3,000 LOC |
+| `crates/shiyi` | Client binary (`shiyi`): thin remote client by default (zero SQLite), or full standalone local build (`--features local`, with embedded engine, embeddings, and telemetry; no HTTP server or OAuth) | <= 300 LOC |
+| `crates/shiyid` | Centralized Linux/Docker server binary (`shiyid`): Streamable HTTP `/mcp`, Bearer auth, and OAuth 2.1 + PKCE + DCR | <= 1,200 LOC |
 
 ### Test Budgets (Per-Test LOC, Dynamic Count, Helper Cap)
 

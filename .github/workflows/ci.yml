@@ -32,10 +32,14 @@ jobs:
       - name: Check LOC and test budgets
         if: matrix.os == 'ubuntu-latest'
         run: python3 scripts/check_loc.py
-      - name: Run clippy
-        run: cargo clippy --all-targets -- -D warnings
-      - name: Run tests
-        run: cargo test --locked
+      - name: Run clippy (default + local standalone)
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy -p shiyi --features local --all-targets -- -D warnings
+      - name: Run tests (default + local standalone)
+        run: |
+          cargo test --locked
+          cargo test --locked -p shiyi --features local
 
   scripts:
     name: Lint scripts
@@ -73,17 +77,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-musl-x86_64
-      - name: Build and verify musl binaries
+      - name: Build and verify musl binaries (remote + local)
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
           AR_x86_64_unknown_linux_musl: ar
         run: |
           set -euo pipefail
-          cargo build --locked --target x86_64-unknown-linux-musl --bins
-          target/x86_64-unknown-linux-musl/debug/shiyi --version
+          cargo build --locked --target x86_64-unknown-linux-musl -p shiyi --bin shiyi
+          target/x86_64-unknown-linux-musl/debug/shiyi --version | grep -q '(remote)'
           target/x86_64-unknown-linux-musl/debug/shiyi skill >/dev/null
           if ldd target/x86_64-unknown-linux-musl/debug/shiyi 2>&1 | grep -qiE 'libc\.so\.6|glibc'; then
-            echo "Expected static musl binary without glibc dependency" >&2
+            echo "Expected static musl remote shiyi binary without glibc dependency" >&2
+            exit 1
+          fi
+
+          cargo build --locked --target x86_64-unknown-linux-musl -p shiyi --features local --bin shiyi
+          target/x86_64-unknown-linux-musl/debug/shiyi --version | grep -q '(local)'
+          target/x86_64-unknown-linux-musl/debug/shiyi skill >/dev/null
+          if ldd target/x86_64-unknown-linux-musl/debug/shiyi 2>&1 | grep -qiE 'libc\.so\.6|glibc'; then
+            echo "Expected static musl local shiyi binary without glibc dependency" >&2
             exit 1
           fi
 
