@@ -1,20 +1,62 @@
-//! Shared MCP JSON-RPC handler for Shiyi (拾遗).
+//! Shared MCP JSON-RPC handler for Shiyi.
 
 use std::{sync::OnceLock, time::Instant};
 
 use serde_json::{Value, json};
 
 use crate::{
-    ActorRole, BatchProposalRequest, ClaimStatus, DEFAULT_NAMESPACE, MemoryEngine, ResolveContext,
-    ResolveEvent,
-    audit::{AuditOptions, ORGANIZE_SKILL, audit_memory},
+    ActorRole, BatchProposalRequest, ClaimStatus, ContextPlan, DEFAULT_NAMESPACE, MemoryEngine,
+    ORGANIZE_SKILL, ResolveContext, ResolveEvent,
+    audit::{AuditOptions, audit_memory},
     telemetry::{InvocationLogger, InvocationQuery, InvocationRecord, summarize_resolve_plan},
     text::now_ms,
 };
 
 const MCP_INSTRUCTIONS: &str = include_str!("../assets/mcp_instructions.md");
-
 static TOOL_SCHEMAS: OnceLock<Vec<Value>> = OnceLock::new();
+
+pub fn log_resolve_invocation(
+    logger: &InvocationLogger,
+    transport: &str,
+    caller_id: &str,
+    ctx: &ResolveContext,
+    event: &ResolveEvent,
+    start: Instant,
+    res: &crate::Result<ContextPlan>,
+) {
+    let mut rec = InvocationRecord {
+        transport: transport.into(),
+        operation: "memory_resolve".into(),
+        caller_id: caller_id.into(),
+        latency_ms: start.elapsed().as_millis() as u64,
+        ..InvocationRecord::default()
+    };
+    fill_resolve_record(&mut rec, ctx, event, res);
+    logger.record(rec);
+}
+
+fn fill_resolve_record(
+    rec: &mut InvocationRecord,
+    ctx: &ResolveContext,
+    event: &ResolveEvent,
+    res: &crate::Result<ContextPlan>,
+) {
+    rec.namespace = ctx.scope.namespace.clone();
+    rec.project = ctx.scope.project.clone();
+    rec.agent = ctx.scope.agent.clone();
+    rec.event_kind = Some(event.kind.as_str().into());
+    rec.tool_name = event.tool_name.clone();
+    rec.query_text = event.text.clone();
+    match res {
+        Ok(plan) => {
+            (rec.result_count, rec.returned_keys, rec.meta) = summarize_resolve_plan(plan);
+            (rec.status_code, rec.ok) = (200, true);
+        }
+        Err(e) => {
+            (rec.status_code, rec.ok, rec.error_message) = (500, false, Some(e.to_string()));
+        }
+    }
+}
 
 pub fn handle_mcp_request(
     engine: &MemoryEngine,
@@ -66,19 +108,23 @@ fn tool_definitions(oauth_scope: Option<&str>) -> Vec<Value> {
     tools
 }
 
-fn ok_tool_value<T: serde::Serialize>(val: T) -> Value {
+fn ok_tool<T: serde::Serialize>(val: T) -> Value {
     let payload = serde_json::to_value(val).unwrap();
     let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
     json!({ "content": [{ "type": "text", "text": text }], "structuredContent": payload, "isError": false })
 }
 
-fn err_tool_value(msg: impl ToString) -> Value {
+fn err_tool(msg: impl ToString) -> Value {
     json!({ "content": [{ "type": "text", "text": msg.to_string() }], "isError": true })
 }
 
 enum ToolErr {
     Rpc(u16, i64, String),
     App(u16, String),
+}
+
+fn app_err(code: u16) -> impl FnOnce(crate::CoreError) -> ToolErr {
+    move |e| ToolErr::App(code, e.to_string())
 }
 
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolErr> {
@@ -92,7 +138,7 @@ fn parse_ctx(args: &Value) -> Result<ResolveContext, ToolErr> {
         .cloned()
         .map(serde_json::from_value)
         .transpose()
-        .map(|v| v.unwrap_or_default())
+        .map(Option::unwrap_or_default)
         .map_err(|e| ToolErr::Rpc(400, -32602, format!("invalid context: {e}")))
 }
 
@@ -114,7 +160,6 @@ fn handle_tool_call(
     if name == "memory_invocations" {
         return Ok(handle_invocations_tool(invocations, &args));
     }
-
     let ns = args
         .get("namespace")
         .and_then(Value::as_str)
@@ -130,20 +175,14 @@ fn handle_tool_call(
         meta: json!({}),
         ..InvocationRecord::default()
     };
-
-    let outcome = dispatch_tool(engine, invocations, caller_id, name, &ns, args, &mut rec);
-    let ret = match outcome {
+    let ret = match dispatch_tool(engine, invocations, caller_id, name, &ns, args, &mut rec) {
         Ok(val) => Ok(val),
-        Err(ToolErr::App(status, msg)) => {
-            rec.status_code = status;
-            rec.ok = false;
-            rec.error_message = Some(msg.clone());
-            Ok(err_tool_value(msg))
+        Err(ToolErr::App(s, msg)) => {
+            (rec.status_code, rec.ok, rec.error_message) = (s, false, Some(msg.clone()));
+            Ok(err_tool(msg))
         }
-        Err(ToolErr::Rpc(status, code, msg)) => {
-            rec.status_code = status;
-            rec.ok = false;
-            rec.error_message = Some(msg.clone());
+        Err(ToolErr::Rpc(s, code, msg)) => {
+            (rec.status_code, rec.ok, rec.error_message) = (s, false, Some(msg.clone()));
             Err((code, msg))
         }
     };
@@ -156,45 +195,25 @@ fn handle_tool_call(
 
 fn handle_invocations_tool(invocations: Option<&InvocationLogger>, args: &Value) -> Value {
     let Some(logger) = invocations else {
-        return err_tool_value("invocation logging is disabled on this server");
+        return err_tool("invocation logging is disabled on this server");
     };
     let since_ms = args
         .get("since_hours")
         .and_then(Value::as_i64)
         .map(|h| now_ms().saturating_sub(h.saturating_mul(3_600_000)));
     if args.get("mode").and_then(Value::as_str) == Some("recent") {
-        let s = |k| args.get(k).and_then(Value::as_str).map(String::from);
-        let q = InvocationQuery {
-            since_ms,
-            operation: s("operation"),
-            transport: s("transport"),
-            project: s("project"),
-            event_kind: s("event_kind"),
-            only_errors: args
-                .get("only_errors")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            limit: Some(
-                args.get("limit")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(30)
-                    .clamp(1, 200) as usize,
-            ),
-        };
-        return match logger.list(&q) {
-            Ok(entries) => ok_tool_value(json!({ "entries": entries })),
-            Err(e) => err_tool_value(e),
-        };
+        let mut q: InvocationQuery = serde_json::from_value(args.clone()).unwrap_or_default();
+        (q.since_ms, q.limit) = (since_ms, Some(q.limit.unwrap_or(30).clamp(1, 200)));
+        return logger
+            .list(&q)
+            .map_or_else(err_tool, |entries| ok_tool(json!({ "entries": entries })));
     }
     let top_n = args
         .get("limit")
         .and_then(Value::as_u64)
         .unwrap_or(20)
         .clamp(1, 100) as usize;
-    match logger.stats(since_ms, top_n) {
-        Ok(stats) => ok_tool_value(stats),
-        Err(e) => err_tool_value(e),
-    }
+    logger.stats(since_ms, top_n).map_or_else(err_tool, ok_tool)
 }
 
 fn dispatch_tool(
@@ -212,20 +231,9 @@ fn dispatch_tool(
             let ev: ResolveEvent =
                 serde_json::from_value(args.get("event").cloned().unwrap_or_else(|| json!({})))
                     .map_err(|e| ToolErr::Rpc(400, -32602, format!("invalid event: {e}")))?;
-            rec.namespace = ctx.scope.namespace.clone();
-            rec.project = ctx.scope.project.clone();
-            rec.agent = ctx.scope.agent.clone();
-            rec.event_kind = Some(ev.kind.as_str().into());
-            rec.tool_name = ev.tool_name.clone();
-            rec.query_text = ev.text.clone();
-            let plan = engine
-                .resolve(&ctx, &ev)
-                .map_err(|e| ToolErr::App(500, e.to_string()))?;
-            let (cnt, keys, meta) = summarize_resolve_plan(&plan);
-            rec.result_count = cnt;
-            rec.returned_keys = keys;
-            rec.meta = meta;
-            Ok(ok_tool_value(plan))
+            let res = engine.resolve(&ctx, &ev);
+            fill_resolve_record(rec, &ctx, &ev, &res);
+            res.map(ok_tool).map_err(app_err(500))
         }
         "memory_search" => {
             let q = args.get("query").and_then(Value::as_str).unwrap_or("");
@@ -233,28 +241,23 @@ fn dispatch_tool(
             let prefix = args.get("key_prefix").and_then(Value::as_str);
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(10) as usize;
             rec.project = proj.map(String::from);
-            rec.query_text = if !q.is_empty() {
-                Some(q.into())
-            } else {
-                prefix.map(|p| format!("prefix:{p}"))
-            };
+            rec.query_text = (!q.is_empty())
+                .then(|| q.into())
+                .or_else(|| prefix.map(|p| format!("prefix:{p}")));
             rec.meta = json!({ "key_prefix": prefix, "limit": limit });
             let claims = engine
                 .search(ns, proj, prefix, q, limit)
-                .map_err(|e| ToolErr::App(500, e.to_string()))?;
+                .map_err(app_err(500))?;
             rec.result_count = claims.len();
             rec.returned_keys = claims.iter().take(20).map(|c| c.key.clone()).collect();
-            Ok(ok_tool_value(json!({ "claims": claims })))
+            Ok(ok_tool(json!({ "claims": claims })))
         }
         "memory_get" => {
             let id = req_str(&args, "id_or_key")?;
             rec.query_text = Some(id.into());
-            let detail = engine
-                .get_claim(id, ns)
-                .map_err(|e| ToolErr::App(404, e.to_string()))?;
-            rec.result_count = 1;
-            rec.returned_keys = vec![detail.claim.key.clone()];
-            Ok(ok_tool_value(detail))
+            let detail = engine.get_claim(id, ns).map_err(app_err(404))?;
+            (rec.result_count, rec.returned_keys) = (1, vec![detail.claim.key.clone()]);
+            Ok(ok_tool(detail))
         }
         "memory_propose" => {
             let mut req: BatchProposalRequest = serde_json::from_value(args)
@@ -263,27 +266,22 @@ fn dispatch_tool(
                 req.actor_id = caller_id.into();
             }
             rec.namespace = req.namespace.clone();
-            let res = engine
-                .submit_batch(&req)
-                .map_err(|e| ToolErr::App(400, e.to_string()))?;
+            let res = engine.submit_batch(&req).map_err(app_err(400))?;
             rec.result_count = res.outcomes.len();
             rec.meta = json!({
-                "batch_id": res.batch_id,
-                "actor_role": req.actor_role.as_str(),
-                "proposal_count": req.proposals.len(),
+                "batch_id": res.batch_id, "actor_role": req.actor_role.as_str(), "proposal_count": req.proposals.len(),
                 "verdicts": res.outcomes.iter().map(|o| o.verdict.as_str()).collect::<Vec<_>>(),
             });
-            Ok(ok_tool_value(res))
+            Ok(ok_tool(res))
         }
         "memory_explain" => {
-            let q = req_str(&args, "query")?;
-            let ctx = parse_ctx(&args)?;
-            rec.namespace = ctx.scope.namespace.clone();
-            rec.project = ctx.scope.project.clone();
-            rec.query_text = Some(q.into());
-            let report = engine
-                .explain(q, &ctx, None)
-                .map_err(|e| ToolErr::App(500, e.to_string()))?;
+            let (q, ctx) = (req_str(&args, "query")?, parse_ctx(&args)?);
+            (rec.namespace, rec.project, rec.query_text) = (
+                ctx.scope.namespace.clone(),
+                ctx.scope.project.clone(),
+                Some(q.into()),
+            );
+            let report = engine.explain(q, &ctx, None).map_err(app_err(500))?;
             rec.result_count = report.entries.len();
             rec.returned_keys = report
                 .entries
@@ -291,7 +289,7 @@ fn dispatch_tool(
                 .take(20)
                 .map(|e| e.claim.key.clone())
                 .collect();
-            Ok(ok_tool_value(report))
+            Ok(ok_tool(report))
         }
         "memory_undo_batch" => {
             let bid = req_str(&args, "batch_id")?;
@@ -302,10 +300,12 @@ fn dispatch_tool(
             rec.query_text = Some(bid.into());
             let res = engine
                 .undo_batch(bid, caller_id, reason)
-                .map_err(|e| ToolErr::App(400, e.to_string()))?;
-            rec.result_count = res.reverted_claim_ids.len();
-            rec.meta = json!({ "conflicts": res.conflicts.len() });
-            Ok(ok_tool_value(res))
+                .map_err(app_err(400))?;
+            (rec.result_count, rec.meta) = (
+                res.reverted_claim_ids.len(),
+                json!({ "conflicts": res.conflicts.len() }),
+            );
+            Ok(ok_tool(res))
         }
         "memory_lifecycle" => {
             let (cid, act) = (req_str(&args, "claim_id")?, req_str(&args, "action")?);
@@ -324,35 +324,39 @@ fn dispatch_tool(
             rec.query_text = Some(format!("{act}:{cid}"));
             let (c, seq) = engine
                 .transition_status(cid, status, role, caller_id, reason)
-                .map_err(|e| ToolErr::App(400, e.to_string()))?;
-            rec.result_count = 1;
-            rec.returned_keys = vec![c.key.clone()];
-            rec.meta = json!({ "action": act, "change_seq": seq });
-            Ok(ok_tool_value(json!({ "claim": c, "change_seq": seq })))
+                .map_err(app_err(400))?;
+            (rec.result_count, rec.returned_keys, rec.meta) = (
+                1,
+                vec![c.key.clone()],
+                json!({ "action": act, "change_seq": seq }),
+            );
+            Ok(ok_tool(json!({ "claim": c, "change_seq": seq })))
         }
         "memory_maintain" => {
-            let pruned_inv = invocations.map_or(0, InvocationLogger::prune);
-            let report = engine
-                .maintain(args.get("undo_retention_days").and_then(Value::as_u64))
-                .map_err(|e| ToolErr::App(500, e.to_string()))?;
-            rec.meta = json!({ "pruned_invocations": pruned_inv });
-            Ok(ok_tool_value(report))
+            rec.meta =
+                json!({ "pruned_invocations": invocations.map_or(0, InvocationLogger::prune) });
+            Ok(ok_tool(
+                engine
+                    .maintain(args.get("undo_retention_days").and_then(Value::as_u64))
+                    .map_err(app_err(500))?,
+            ))
         }
         "memory_audit" => {
             let include_guide = args.get("include_guide").and_then(Value::as_bool) != Some(false);
             let opts: AuditOptions = serde_json::from_value(args)
                 .map_err(|e| ToolErr::Rpc(400, -32602, format!("invalid audit options: {e}")))?;
-            rec.namespace = opts.namespace.clone().unwrap_or_else(|| ns.into());
-            rec.project = opts.project.clone();
-            let report =
-                audit_memory(engine, &opts).map_err(|e| ToolErr::App(500, e.to_string()))?;
+            (rec.namespace, rec.project) = (
+                opts.namespace.clone().unwrap_or_else(|| ns.into()),
+                opts.project.clone(),
+            );
+            let report = audit_memory(engine, &opts).map_err(app_err(500))?;
             rec.result_count = report.summary.active_claims;
             let payload = if include_guide {
                 json!({ "report": report, "guide": ORGANIZE_SKILL })
             } else {
                 json!({ "report": report })
             };
-            Ok(ok_tool_value(payload))
+            Ok(ok_tool(payload))
         }
         _ => Err(ToolErr::Rpc(404, -32602, format!("unknown tool: {name}"))),
     }

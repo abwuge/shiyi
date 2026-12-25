@@ -1,4 +1,4 @@
-# Connecting OpenAI Codex to Shiyi (拾遗)
+# Connecting OpenAI Codex to Shiyi
 
 Shiyi integrates with Codex CLI via both **lifecycle hooks** (`~/.codex/hooks.json`) for proactive L0/L1 memory injection and **stdio MCP** (`shiyi mcp` in `~/.codex/config.toml`) for explicit `memory_*` tools. Credentials stay managed solely by Shiyi (`~/.config/shiyi/client.json` and/or `~/.config/shiyi/.env`), so no token is stored in `~/.codex/config.toml`.
 

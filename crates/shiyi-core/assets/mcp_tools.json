@@ -15,11 +15,9 @@
               "description": "Visibility and matching scope for a claim or resolution request.",
               "properties": {
                 "namespace": { "type": "string", "default": "default" },
-                "user": { "type": "string" },
                 "project": { "type": "string", "description": "Optional project slug (omit for global scope)." },
                 "workspace": { "type": "string" },
-                "agent": { "type": "string" },
-                "task": { "type": "string" }
+                "agent": { "type": "string" }
               }
             },
             "active_paths": { "type": "array", "items": { "type": "string" } },
@@ -62,7 +60,7 @@
   },
   {
     "name": "memory_get",
-    "description": "Fetch full L2 claim body, evidence lineage, and relations by ID or key.",
+    "description": "Fetch full L2 claim body and relations by ID or key.",
     "inputSchema": {
       "type": "object",
       "required": ["id_or_key"],
@@ -80,7 +78,7 @@
       "required": ["proposals"],
       "properties": {
         "namespace": { "type": "string", "default": "default" },
-        "actor_role": { "type": "string", "enum": ["user", "agent", "organizer", "extractor"], "default": "agent" },
+        "actor_role": { "type": "string", "enum": ["user", "agent", "organizer"], "default": "agent" },
         "actor_id": { "type": "string" },
         "proposals": {
           "type": "array",
@@ -109,11 +107,9 @@
                             "type": "object",
                             "properties": {
                               "namespace": { "type": "string", "default": "default" },
-                              "user": { "type": "string" },
                               "project": { "type": "string" },
                               "workspace": { "type": "string" },
-                              "agent": { "type": "string" },
-                              "task": { "type": "string" }
+                              "agent": { "type": "string" }
                             }
                           },
                           "kind": { "type": "string", "enum": ["rule", "preference", "decision", "fact", "troubleshooting", "episode"], "default": "fact" },
@@ -136,7 +132,6 @@
                             }
                           },
                           "priority": { "type": "integer", "default": 50 },
-                          "valid_from_ms": { "type": "integer" },
                           "valid_until_ms": { "type": "integer" }
                         }
                       }
@@ -156,11 +151,9 @@
                         "type": "object",
                         "properties": {
                           "namespace": { "type": "string", "default": "default" },
-                          "user": { "type": "string" },
                           "project": { "type": "string" },
                           "workspace": { "type": "string" },
-                          "agent": { "type": "string" },
-                          "task": { "type": "string" }
+                          "agent": { "type": "string" }
                         }
                       },
                       "conditions": {
@@ -202,7 +195,6 @@
                           "body": { "type": "string", "default": "" },
                           "conditions": { "type": "object" },
                           "priority": { "type": "integer", "default": 50 },
-                          "valid_from_ms": { "type": "integer" },
                           "valid_until_ms": { "type": "integer" }
                         }
                       }
@@ -238,22 +230,7 @@
                   }
                 ]
               },
-              "reason": { "type": "string", "default": "" },
-              "evidences": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "required": ["source_kind", "summary"],
-                  "properties": {
-                    "source_kind": { "type": "string", "enum": ["user_explicit", "authorized_maintainer", "autonomous_extract", "untrusted_repo"] },
-                    "summary": { "type": "string" },
-                    "origin_id": { "type": "string" },
-                    "derived_from_id": { "type": "string" },
-                    "observed_at_ms": { "type": "integer" }
-                  }
-                }
-              },
-              "expires_at_ms": { "type": "integer" }
+              "reason": { "type": "string", "default": "" }
             }
           }
         }
@@ -275,11 +252,9 @@
               "type": "object",
               "properties": {
                 "namespace": { "type": "string", "default": "default" },
-                "user": { "type": "string" },
                 "project": { "type": "string" },
                 "workspace": { "type": "string" },
-                "agent": { "type": "string" },
-                "task": { "type": "string" }
+                "agent": { "type": "string" }
               }
             },
             "active_paths": { "type": "array", "items": { "type": "string" } },
@@ -320,7 +295,7 @@
   },
   {
     "name": "memory_maintain",
-    "description": "Expire deferred proposals, archive stale episodes, and prune old audit snapshots and invocation logs.",
+    "description": "Archive stale episodes and prune old audit snapshots and invocation logs.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -347,14 +322,14 @@
   },
   {
     "name": "memory_invocations",
-    "description": "Inspect server-side invocation logs or aggregated usage statistics (hit counts, errors, latency, top returned claims) to analyze and optimize retrieval.",
+    "description": "Inspect invocation logs or aggregated usage statistics (hit counts, errors, latency, top returned claims) to analyze and optimize retrieval.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "mode": { "type": "string", "enum": ["stats", "recent"], "default": "stats" },
         "since_hours": { "type": "integer", "minimum": 1, "description": "Lookback window in hours (defaults to 168h for stats)." },
-        "operation": { "type": "string", "description": "Filter recent logs by operation name (e.g. resolve, memory_propose)." },
-        "transport": { "type": "string", "enum": ["rest", "mcp"] },
+        "operation": { "type": "string", "description": "Filter recent logs by operation name (e.g. memory_resolve, memory_propose)." },
+        "transport": { "type": "string", "enum": ["hook", "mcp"] },
         "project": { "type": "string" },
         "event_kind": { "type": "string", "enum": ["boot", "user_message", "tool_call", "tool_result"] },
         "only_errors": { "type": "boolean", "default": false },

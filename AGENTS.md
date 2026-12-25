@@ -1,10 +1,10 @@
-# Shiyi (拾遗) Repository Rules
+# Shiyi Repository Rules
 
-- **Language**: Use pure English across code, comments, CLI/UI strings, and documentation (noting only the Chinese name `拾遗` for Shiyi).
+- **Language**: Use pure English across code, comments, CLI/UI strings, and documentation (annotate the Chinese name only on the first mention in `README.md`; use `Shiyi` everywhere else).
 - **Hard LOC and test budgets** (enforced by `python3 scripts/check_loc.py` and CI):
-  - Production Rust source (`crates/<crate>/src/**/*.rs`): `shiyi-core <= 3,000`, `shiyi <= 300`, `shiyid <= 1,200`. Every crate under `crates/` must have a declared budget.
+  - Production Rust source (`crates/<crate>/src/**/*.rs`): `shiyi-proto <= 600`, `shiyi-core <= 3,000`, `shiyi <= 1,200`, `shiyid <= 1,200`. Every crate under `crates/` must have a declared budget.
   - Every `#[test]` / `#[tokio::test]` function (in `tests/` or `src/`): `<= 160` LOC.
-  - Per-crate test count: `<= 2 + min(actual_prod_loc, prod_budget) // 300` (`shiyi-core <= 12`, `shiyi <= 3`, `shiyid <= 6` at full budget).
+  - Per-crate test count: `<= 2 + min(actual_prod_loc, prod_budget) // 300` (`shiyi-proto <= 4`, `shiyi-core <= 12`, `shiyi <= 6`, `shiyid <= 6` at full budget).
   - Per-crate non-test helper/fixture code in `crates/<crate>/tests/**/*.rs`: `<= 120` LOC.
 - **Test discipline**:
   - Add a test only when it protects a public contract, governance/security boundary, or real regression. Never add low-value tests for trivial defaults, private helpers, or already-covered paths.

@@ -1,0 +1,12 @@
+[package]
+name = "shiyi-proto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+authors.workspace = true
+description = "Zero-database shared protocol types, secret redaction, and skill assets for Shiyi"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

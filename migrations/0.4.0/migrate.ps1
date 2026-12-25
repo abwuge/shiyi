@@ -139,3 +139,107 @@ if (Test-Path $codexDir) {
         }
     }
 }
+
+function Migrate-SqliteDb {
+    param([string]$DbPath)
+    if (-not $DbPath -or -not (Test-Path $DbPath)) { return }
+    $py = Get-Command python3 -ErrorAction SilentlyContinue
+    if (-not $py) { $py = Get-Command python -ErrorAction SilentlyContinue }
+    if (-not $py) { return }
+    $script = @'
+import json, sqlite3, sys
+path = sys.argv[1]
+conn = sqlite3.connect(path)
+cols = {r[1] for r in conn.execute("PRAGMA table_info(claims)")}
+tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+legacy_cols = {"scope_user", "scope_task", "valid_from_ms"}
+if not (cols & legacy_cols) and "evidences" not in tables:
+    sys.exit(0)
+conn.execute("PRAGMA foreign_keys = OFF")
+conn.execute("BEGIN IMMEDIATE")
+conn.execute("DROP TABLE IF EXISTS evidences")
+if cols & legacy_cols:
+    conn.executescript("""
+        DROP TRIGGER IF EXISTS claims_ai;
+        DROP TRIGGER IF EXISTS claims_ad;
+        DROP TRIGGER IF EXISTS claims_au;
+        DROP TABLE IF EXISTS claims_fts;
+        CREATE TABLE claims_new (
+            id TEXT PRIMARY KEY, namespace TEXT NOT NULL, key TEXT NOT NULL, scope_json TEXT NOT NULL,
+            scope_project TEXT, scope_workspace TEXT, scope_agent TEXT,
+            kind TEXT NOT NULL, status TEXT NOT NULL, source_kind TEXT NOT NULL, directive_level TEXT NOT NULL,
+            title TEXT NOT NULL, cue TEXT NOT NULL, body TEXT NOT NULL, conditions_json TEXT NOT NULL,
+            always_boot INTEGER NOT NULL DEFAULT 0, content_hash TEXT NOT NULL,
+            priority INTEGER NOT NULL DEFAULT 50, valid_until_ms INTEGER,
+            rev INTEGER NOT NULL DEFAULT 1, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL,
+            created_by TEXT NOT NULL, updated_by TEXT NOT NULL, fts_text TEXT NOT NULL
+        );
+    """)
+    rows = conn.execute("""
+        SELECT id, namespace, key, scope_json, scope_project, scope_workspace, scope_agent,
+               kind, status, source_kind, directive_level, title, cue, body, conditions_json,
+               always_boot, content_hash, priority, valid_until_ms, rev,
+               created_at_ms, updated_at_ms, created_by, updated_by, fts_text
+        FROM claims
+    """).fetchall()
+    cleaned = []
+    for row in rows:
+        r = list(row)
+        try:
+            s = json.loads(r[3])
+            if isinstance(s, dict):
+                s.pop("user", None)
+                s.pop("task", None)
+                r[3] = json.dumps(s, separators=(",", ":"))
+        except Exception:
+            pass
+        cleaned.append(tuple(r))
+    conn.executemany("INSERT INTO claims_new VALUES (" + ",".join(["?"] * 25) + ")", cleaned)
+    conn.executescript("""
+        DROP TABLE claims;
+        ALTER TABLE claims_new RENAME TO claims;
+        CREATE INDEX IF NOT EXISTS idx_claims_ns_status ON claims(namespace, status);
+        CREATE INDEX IF NOT EXISTS idx_claims_ns_key ON claims(namespace, key);
+        CREATE INDEX IF NOT EXISTS idx_claims_ns_hash ON claims(namespace, content_hash);
+        CREATE INDEX IF NOT EXISTS idx_claims_boot ON claims(namespace, priority, id)
+            WHERE always_boot = 1 AND status = 'active';
+        CREATE VIRTUAL TABLE claims_fts USING fts5(
+            fts_text, content='claims', content_rowid='rowid', tokenize='unicode61 remove_diacritics 2'
+        );
+        CREATE TRIGGER claims_ai AFTER INSERT ON claims BEGIN
+            INSERT INTO claims_fts(rowid, fts_text) VALUES (new.rowid, new.fts_text);
+        END;
+        CREATE TRIGGER claims_ad AFTER DELETE ON claims BEGIN
+            INSERT INTO claims_fts(claims_fts, rowid, fts_text) VALUES('delete', old.rowid, old.fts_text);
+        END;
+        CREATE TRIGGER claims_au AFTER UPDATE OF fts_text ON claims BEGIN
+            INSERT INTO claims_fts(claims_fts, rowid, fts_text) VALUES('delete', old.rowid, old.fts_text);
+            INSERT INTO claims_fts(rowid, fts_text) VALUES (new.rowid, new.fts_text);
+        END;
+        INSERT INTO claims_fts(claims_fts) VALUES('rebuild');
+    """)
+if "audit_log" in tables:
+    conn.execute("UPDATE audit_log SET actor_role = 'agent' WHERE actor_role = 'extractor'")
+conn.commit()
+conn.execute("PRAGMA foreign_keys = ON")
+print(f"Migration 0.4.0: upgraded SQLite schema in {path}")
+'@
+    & $py.Source -c $script $DbPath
+}
+
+Migrate-SqliteDb -DbPath (Join-Path $ConfigDir 'shiyi.db')
+if ($env:SHIYI_DATA_DIR) {
+    Migrate-SqliteDb -DbPath (Join-Path $env:SHIYI_DATA_DIR 'shiyi.db')
+}
+$clientCfg = Join-Path $ConfigDir 'client.json'
+if (Test-Path $clientCfg) {
+    try {
+        $parsedCfg = Get-Content -Path $clientCfg -Raw | ConvertFrom-Json
+        if ($parsedCfg.db_path -and $parsedCfg.db_path -ne (Join-Path $ConfigDir 'shiyi.db')) {
+            Migrate-SqliteDb -DbPath ([string]$parsedCfg.db_path)
+        }
+    } catch {
+        # Ignore malformed client.json
+    }
+}
+

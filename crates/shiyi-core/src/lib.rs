@@ -1,28 +1,45 @@
-//! Shiyi (拾遗) synchronous core memory engine and shared protocol types.
+//! Shiyi synchronous core memory engine, MCP dispatcher, embeddings, and telemetry.
 
-#[cfg(feature = "engine")]
 pub mod audit;
-#[cfg(feature = "embed")]
 pub mod embed;
-#[cfg(feature = "engine")]
 pub mod mcp;
-#[cfg(feature = "engine")]
 pub mod retrieve;
-#[cfg(feature = "engine")]
+pub mod runtime;
 pub mod schema;
-#[cfg(feature = "engine")]
 pub mod store;
-#[cfg(feature = "engine")]
 pub mod telemetry;
 pub mod text;
-pub mod types;
 
-/// Canonical pure-English memory organization skill embedded directly in Shiyi binaries.
-pub const ORGANIZE_SKILL: &str = include_str!("../assets/SKILL.md");
+use thiserror::Error;
 
-#[cfg(feature = "engine")]
+pub use shiyi_proto::*;
 pub use store::MemoryEngine;
-pub use text::{
-    cosine_i8, cosine_i8_pair, estimate_tokens, glob_match, quantize_i8, redact_secrets,
-};
-pub use types::*;
+pub use text::{cosine_i8, cosine_i8_pair, glob_match, quantize_i8};
+
+#[derive(Debug, Error)]
+pub enum CoreError {
+    #[error("database error: {0}")]
+    Db(#[from] rusqlite::Error),
+    #[error("serialization error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("not found: {0}")]
+    NotFound(String),
+    #[error("revision conflict: expected rev {expected}, current rev {current}")]
+    RevConflict { expected: u64, current: u64 },
+    #[error("permission denied: {0}")]
+    PermissionDenied(String),
+    #[error("validation error: {0}")]
+    Validation(String),
+    #[error("supersession cycle detected")]
+    CycleDetected,
+}
+
+pub type Result<T> = std::result::Result<T, CoreError>;
+
+pub trait Embedder: Send + Sync {
+    fn model_id(&self) -> &str;
+    fn embed(&self, text: &str) -> Result<Vec<f32>>;
+    fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        texts.iter().map(|t| self.embed(t)).collect()
+    }
+}

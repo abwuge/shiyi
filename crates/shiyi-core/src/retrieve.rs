@@ -1,26 +1,28 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::{Connection, Params, params};
+use rusqlite::{Connection, OptionalExtension, Params, params};
 
 use crate::{
-    text::{
-        build_fts_query, cosine_i8, estimate_tokens, extract_search_tokens, glob_match, now_ms,
-    },
-    types::{
-        Claim, ClaimKind, ClaimStatus, Conditions, ContextAction, ContextPlan, CoreExplainEntry,
-        CoreExplainReport, DEFAULT_L0_TOKEN_BUDGET, DEFAULT_TOTAL_TOKEN_BUDGET, DirectiveLevel,
-        EventKind, InvalidationEntry, MAX_L0_TOKEN_BUDGET, PlannedItem, ResolveContext,
-        ResolveEvent, Result, SourceKind,
-    },
+    Claim, ClaimKind, ClaimStatus, Conditions, ContextAction, ContextPlan, CoreExplainEntry,
+    CoreExplainReport, DEFAULT_L0_TOKEN_BUDGET, DEFAULT_TOTAL_TOKEN_BUDGET, DirectiveLevel,
+    EventKind, InvalidationEntry, MAX_L0_TOKEN_BUDGET, PlannedItem, ResolveContext, ResolveEvent,
+    Result, SourceKind, estimate_tokens,
+    text::{build_fts_query, cosine_i8, extract_search_tokens, glob_match, now_ms},
 };
 
+pub const CLAIM_SELECT_COLS: &str = "id, key, scope_json, kind, status, source_kind, \
+    directive_level, title, cue, body, conditions_json, priority, \
+    valid_until_ms, rev, created_at_ms, updated_at_ms, created_by, updated_by";
+
+pub const CLAIM_SELECT_C: &str = "c.id, c.key, c.scope_json, c.kind, c.status, c.source_kind, \
+    c.directive_level, c.title, c.cue, c.body, c.conditions_json, c.priority, \
+    c.valid_until_ms, c.rev, c.created_at_ms, c.updated_at_ms, c.created_by, c.updated_by";
+
 pub fn row_to_claim(row: &rusqlite::Row<'_>) -> rusqlite::Result<Claim> {
-    let scope_json: String = row.get(2)?;
-    let cond_json: String = row.get(10)?;
     Ok(Claim {
         id: row.get(0)?,
         key: row.get(1)?,
-        scope: serde_json::from_str(&scope_json).unwrap_or_default(),
+        scope: serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or_default(),
         kind: ClaimKind::parse(&row.get::<_, String>(3)?),
         status: ClaimStatus::parse(&row.get::<_, String>(4)?),
         source_kind: SourceKind::parse(&row.get::<_, String>(5)?),
@@ -28,15 +30,14 @@ pub fn row_to_claim(row: &rusqlite::Row<'_>) -> rusqlite::Result<Claim> {
         title: row.get(7)?,
         cue: row.get(8)?,
         body: row.get(9)?,
-        conditions: serde_json::from_str(&cond_json).unwrap_or_default(),
+        conditions: serde_json::from_str(&row.get::<_, String>(10)?).unwrap_or_default(),
         priority: row.get(11)?,
-        valid_from_ms: row.get(12)?,
-        valid_until_ms: row.get(13)?,
-        rev: row.get::<_, i64>(14)? as u64,
-        created_at_ms: row.get(15)?,
-        updated_at_ms: row.get(16)?,
-        created_by: row.get(17)?,
-        updated_by: row.get(18)?,
+        valid_until_ms: row.get(12)?,
+        rev: row.get::<_, i64>(13)? as u64,
+        created_at_ms: row.get(14)?,
+        updated_at_ms: row.get(15)?,
+        created_by: row.get(16)?,
+        updated_by: row.get(17)?,
     })
 }
 
@@ -47,25 +48,24 @@ pub fn query_claims<P: Params>(conn: &Connection, sql: &str, p: P) -> Result<Vec
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-pub const CLAIM_SELECT_COLS: &str = "id, key, scope_json, kind, status, source_kind, \
-    directive_level, title, cue, body, conditions_json, priority, \
-    valid_from_ms, valid_until_ms, rev, created_at_ms, updated_at_ms, created_by, updated_by";
-
-pub const CLAIM_SELECT_C: &str = "c.id, c.key, c.scope_json, c.kind, c.status, c.source_kind, \
-    c.directive_level, c.title, c.cue, c.body, c.conditions_json, c.priority, \
-    c.valid_from_ms, c.valid_until_ms, c.rev, c.created_at_ms, c.updated_at_ms, c.created_by, c.updated_by";
+pub fn load_claim_by_id(conn: &Connection, id: &str) -> Result<Option<Claim>> {
+    let sql = format!("SELECT {CLAIM_SELECT_COLS} FROM claims WHERE id = ?1");
+    Ok(conn
+        .prepare_cached(&sql)?
+        .query_row(params![id], row_to_claim)
+        .optional()?)
+}
 
 fn any_eq_ci(list: &[String], val: Option<&str>) -> bool {
     val.is_some_and(|v| list.iter().any(|x| x.eq_ignore_ascii_case(v)))
 }
 
-fn rank_score(base: f32, claim: &Claim) -> f32 {
-    base + f32::from(claim.scope.specificity()) * 0.05
-        + (100 - claim.priority.clamp(0, 100)) as f32 * 0.002
+fn rank_score(base: f32, c: &Claim) -> f32 {
+    base + f32::from(c.scope.specificity()) * 0.05 + (100 - c.priority.clamp(0, 100)) as f32 * 0.002
 }
 
-fn planned_item(
-    claim: Claim,
+fn planned(
+    c: Claim,
     cue: String,
     is_boot: bool,
     is_diagnostic: bool,
@@ -74,13 +74,13 @@ fn planned_item(
     reasons: Vec<String>,
 ) -> PlannedItem {
     PlannedItem {
-        claim_id: claim.id,
-        key: claim.key,
-        rev: claim.rev,
-        kind: claim.kind,
-        source_kind: claim.source_kind,
-        directive_level: claim.directive_level,
-        title: claim.title,
+        claim_id: c.id,
+        key: c.key,
+        rev: c.rev,
+        kind: c.kind,
+        source_kind: c.source_kind,
+        directive_level: c.directive_level,
+        title: c.title,
         cue,
         is_boot,
         is_diagnostic,
@@ -90,7 +90,7 @@ fn planned_item(
     }
 }
 
-/// Single shared condition, scope, status, and validity evaluator used by both `resolve` and `explain`.
+/// Shared condition, scope, status, and validity evaluator used by both `resolve` and `explain`.
 pub fn evaluate_claim_match(
     claim: &Claim,
     ctx: &ResolveContext,
@@ -101,65 +101,64 @@ pub fn evaluate_claim_match(
     if claim.status != ClaimStatus::Active {
         missed.push(format!("status={}", claim.status.as_str()));
     }
-    if claim.valid_from_ms.is_some_and(|from| now < from) {
-        missed.push("not_yet_valid".into());
-    }
-    if claim.valid_until_ms.is_some_and(|until| now > until) {
+    if claim.valid_until_ms.is_some_and(|u| now > u) {
         missed.push("expired".into());
     }
-    let mut record = |ok: bool, hit: String, miss: String| {
+    let mut rec = |ok: bool, hit: String, miss: String| {
         if ok {
             matched.push(hit);
         } else {
             missed.push(miss);
         }
     };
-    record(
+    rec(
         claim.scope.matches_request(&ctx.scope),
         "scope_match".into(),
         "scope_mismatch".into(),
     );
 
-    let c: &Conditions = &claim.conditions;
+    let c = &claim.conditions;
     if !c.event_kinds.is_empty() {
-        record(
+        rec(
             c.event_kinds.contains(&event.kind),
             format!("event={}", event.kind.as_str()),
             format!("event_mismatch({})", event.kind.as_str()),
         );
     }
-    if !c.tools.is_empty() {
-        record(
-            any_eq_ci(&c.tools, event.tool_name.as_deref()),
+    for (list, actual, hit, miss) in [
+        (
+            &c.tools,
+            event.tool_name.as_deref(),
             format!("tool={}", event.tool_name.as_deref().unwrap_or("")),
-            "tool_mismatch".into(),
-        );
-    }
-    if !c.command_families.is_empty() {
-        record(
-            any_eq_ci(&c.command_families, event.command_family.as_deref()),
+            "tool_mismatch",
+        ),
+        (
+            &c.command_families,
+            event.command_family.as_deref(),
             "command_family_match".into(),
-            "command_family_mismatch".into(),
-        );
+            "command_family_mismatch",
+        ),
+        (
+            &c.environments,
+            ctx.environment.as_deref(),
+            "env_match".into(),
+            "environment_mismatch",
+        ),
+    ] {
+        if !list.is_empty() {
+            rec(any_eq_ci(list, actual), hit, miss.into());
+        }
     }
     if !c.error_codes.is_empty() {
-        let text_hit = event.text.as_deref().is_some_and(|txt| {
-            let lower = txt.to_ascii_lowercase();
-            c.error_codes
-                .iter()
-                .any(|x| lower.contains(&x.to_ascii_lowercase()))
-        });
-        record(
+        let lower = event.text.as_deref().unwrap_or("").to_ascii_lowercase();
+        let text_hit = c
+            .error_codes
+            .iter()
+            .any(|x| lower.contains(&x.to_ascii_lowercase()));
+        rec(
             any_eq_ci(&c.error_codes, event.error_code.as_deref()) || text_hit,
             "error_code_match".into(),
             "error_code_mismatch".into(),
-        );
-    }
-    if !c.environments.is_empty() {
-        record(
-            any_eq_ci(&c.environments, ctx.environment.as_deref()),
-            "env_match".into(),
-            "environment_mismatch".into(),
         );
     }
     if !c.path_globs.is_empty() {
@@ -167,15 +166,15 @@ pub fn evaluate_claim_match(
             .active_paths
             .iter()
             .any(|p| c.path_globs.iter().any(|g| glob_match(g, p)));
-        record(hit, "path_glob_match".into(), "path_glob_mismatch".into());
+        rec(hit, "path_glob_match".into(), "path_glob_mismatch".into());
     }
     if !c.keywords.is_empty() {
         let hay = event.text.as_deref().unwrap_or("").to_ascii_lowercase();
-        let hit = c
+        match c
             .keywords
             .iter()
-            .find(|kw| !kw.is_empty() && hay.contains(&kw.to_ascii_lowercase()));
-        match hit {
+            .find(|kw| !kw.is_empty() && hay.contains(&kw.to_ascii_lowercase()))
+        {
             Some(kw) => matched.push(format!("keyword={kw}")),
             None => missed.push("keyword_mismatch".into()),
         }
@@ -187,12 +186,11 @@ pub fn evaluate_claim_match(
 }
 
 pub fn current_change_seq(conn: &Connection, namespace: &str) -> Result<u64> {
-    let seq: i64 = conn.query_row(
+    Ok(conn.query_row(
         "SELECT COALESCE(MAX(change_seq), 0) FROM change_log WHERE namespace = ?1",
         params![namespace],
-        |r| r.get(0),
-    )?;
-    Ok(seq as u64)
+        |r| r.get::<_, i64>(0),
+    )? as u64)
 }
 
 pub fn fetch_changes_since(
@@ -200,29 +198,13 @@ pub fn fetch_changes_since(
     namespace: &str,
     since_seq: u64,
     limit: usize,
-) -> Result<(u64, bool, Vec<InvalidationEntry>)> {
+) -> Result<(u64, Vec<InvalidationEntry>)> {
     let current = current_change_seq(conn, namespace)?;
     if since_seq == 0 || since_seq >= current {
-        return Ok((current, false, Vec::new()));
+        return Ok((current, Vec::new()));
     }
-    let min_seq: Option<i64> = conn
-        .query_row(
-            "SELECT MIN(change_seq) FROM change_log WHERE namespace = ?1",
-            params![namespace],
-            |r| r.get(0),
-        )
-        .ok()
-        .flatten();
-    if min_seq.is_some_and(|min_s| (since_seq as i64) + 1 < min_s) {
-        return Ok((current, true, Vec::new()));
-    }
-
-    let mut stmt = conn.prepare_cached(
-        "SELECT change_seq, claim_id, key, rev, kind, directive_level
-         FROM change_log WHERE namespace = ?1 AND change_seq > ?2
-         ORDER BY change_seq ASC LIMIT ?3",
-    )?;
-    let rows = stmt
+    let rows = conn
+        .prepare_cached("SELECT change_seq, claim_id, key, rev, kind, directive_level FROM change_log WHERE namespace = ?1 AND change_seq > ?2 ORDER BY change_seq ASC LIMIT ?3")?
         .query_map(params![namespace, since_seq as i64, limit as i64], |r| {
             Ok(InvalidationEntry {
                 change_seq: r.get::<_, i64>(0)? as u64,
@@ -234,7 +216,7 @@ pub fn fetch_changes_since(
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok((current, false, rows))
+    Ok((current, rows))
 }
 
 pub fn scan_embedding_scores(
@@ -248,12 +230,9 @@ pub fn scan_embedding_scores(
 ) -> Result<(Vec<(String, f32)>, f32)> {
     let mut scores: Vec<(String, f32)> = Vec::new();
     let mut stmt = conn.prepare_cached(
-        "SELECT e.claim_id, e.scale, e.vec_i8
-         FROM claim_embeddings e JOIN claims c ON c.id = e.claim_id
-         WHERE e.model_id = ?1 AND c.namespace = ?2 AND c.status = 'active'
-           AND (?3 = 0 OR c.always_boot = 0)
-           AND (?4 IS NULL OR c.scope_project IS NULL OR c.scope_project = ?4)
-           AND (?5 IS NULL OR c.key LIKE ?5)",
+        "SELECT e.claim_id, e.scale, e.vec_i8 FROM claim_embeddings e JOIN claims c ON c.id = e.claim_id
+         WHERE e.model_id = ?1 AND c.namespace = ?2 AND c.status = 'active' AND (?3 = 0 OR c.always_boot = 0)
+           AND (?4 IS NULL OR c.scope_project IS NULL OR c.scope_project = ?4) AND (?5 IS NULL OR c.key LIKE ?5)",
     )?;
     let mut rows = stmt.query(params![
         model_id,
@@ -295,69 +274,53 @@ pub fn resolve_plan(
     conn: &Connection,
     ctx: &ResolveContext,
     event: &ResolveEvent,
+    query_vec: Option<(&str, &[f32])>,
 ) -> Result<ContextPlan> {
-    let now = now_ms();
-    let ns = &ctx.scope.namespace;
+    let (now, ns) = (now_ms(), &ctx.scope.namespace);
     let event_id = event
         .event_id
         .clone()
         .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
-    let (change_seq, full_resync, invalidations) =
+    let (change_seq, invalidations) =
         fetch_changes_since(conn, ns, event.last_change_seq.unwrap_or(0), 128)?;
-
-    let mut actions = Vec::new();
-
     let l0_budget = ctx
         .l0_token_budget
         .unwrap_or(DEFAULT_L0_TOKEN_BUDGET)
         .min(MAX_L0_TOKEN_BUDGET);
     let total_budget = ctx.total_token_budget.unwrap_or(DEFAULT_TOTAL_TOKEN_BUDGET);
     let max_items = ctx.max_items.unwrap_or(8);
+    let (mut actions, mut required, mut suggestions, mut seen_ids, mut used_tokens) =
+        (Vec::new(), Vec::new(), Vec::new(), BTreeSet::new(), 0usize);
 
-    let (mut required, mut suggestions, mut seen_ids, mut used_tokens) =
-        (Vec::new(), Vec::new(), BTreeSet::new(), 0usize);
-
-    // 1. L0 static boot invariants (bounded, deterministic order for KV-cache stability).
     if event.kind == EventKind::Boot {
         let sql = format!(
-            "SELECT {CLAIM_SELECT_COLS} FROM claims
-             WHERE namespace = ?1 AND status = 'active' AND always_boot = 1
-             ORDER BY priority ASC, id ASC LIMIT 64"
+            "SELECT {CLAIM_SELECT_COLS} FROM claims WHERE namespace = ?1 AND status = 'active' AND always_boot = 1 ORDER BY priority ASC, id ASC LIMIT 64"
         );
         let mut l0_used = 0usize;
         for claim in query_claims(conn, &sql, params![ns])? {
             let (ok, reasons, _) = evaluate_claim_match(&claim, ctx, event, now);
             let est = estimate_tokens(&claim.title) + estimate_tokens(&claim.cue) + 8;
-            if !ok || l0_used + est > l0_budget {
-                continue;
+            if ok && l0_used + est <= l0_budget {
+                (l0_used, used_tokens) = (l0_used + est, used_tokens + est);
+                seen_ids.insert(claim.id.clone());
+                let cue = claim.cue.clone();
+                required.push(planned(claim, cue, true, false, 1.0, est, reasons));
             }
-            l0_used += est;
-            used_tokens += est;
-            seen_ids.insert(claim.id.clone());
-            let cue = claim.cue.clone();
-            required.push(planned_item(claim, cue, true, false, 1.0, est, reasons));
         }
     }
 
-    // 2. Conditional active rules (and mandatory tool blocks).
     let cond_sql = format!(
-        "SELECT {CLAIM_SELECT_COLS} FROM claims
-         WHERE namespace = ?1 AND status = 'active' AND always_boot = 0
-           AND (scope_project IS NULL OR scope_project = ?2)
-         ORDER BY priority ASC, updated_at_ms DESC LIMIT 200"
+        "SELECT {CLAIM_SELECT_COLS} FROM claims WHERE namespace = ?1 AND status = 'active' AND always_boot = 0 AND (scope_project IS NULL OR scope_project = ?2) ORDER BY priority ASC, updated_at_ms DESC LIMIT 200"
     );
-    let mut scored_candidates: Vec<(Claim, f32, Vec<String>, bool)> = Vec::new();
-    let mut candidate_id_set = BTreeSet::new();
-
+    let (mut cands, mut cand_ids) = (Vec::new(), BTreeSet::new());
     for claim in query_claims(conn, &cond_sql, params![ns, ctx.scope.project.as_deref()])? {
         let c = &claim.conditions;
-        if seen_ids.contains(&claim.id) || !has_specific_conditions(c) {
-            continue;
-        }
         let tool_bound = !c.tools.is_empty() || !c.command_families.is_empty();
-        if (event.kind == EventKind::ToolCall
-            && !c.event_kinds.contains(&EventKind::ToolCall)
-            && !tool_bound)
+        if seen_ids.contains(&claim.id)
+            || !has_specific_conditions(c)
+            || (event.kind == EventKind::ToolCall
+                && !c.event_kinds.contains(&EventKind::ToolCall)
+                && !tool_bound)
             || (event.kind == EventKind::ToolResult
                 && !c.event_kinds.contains(&EventKind::ToolResult)
                 && c.error_codes.is_empty()
@@ -381,11 +344,10 @@ pub fn resolve_plan(
         let is_req = claim.source_kind >= SourceKind::AuthorizedMaintainer
             || claim.directive_level == DirectiveLevel::MandatoryBlock;
         let score = rank_score(0.85, &claim);
-        candidate_id_set.insert(claim.id.clone());
-        scored_candidates.push((claim, score, reasons, is_req));
+        cand_ids.insert(claim.id.clone());
+        cands.push((claim, score, reasons, is_req));
     }
 
-    // 3. Scope-and-status-filtered FTS5 lexical candidates (skipped on Boot/ToolCall).
     let query_text = match event.kind {
         EventKind::Boot | EventKind::ToolCall => String::new(),
         EventKind::ToolResult => [
@@ -400,14 +362,13 @@ pub fn resolve_plan(
         .join(" "),
         _ => event.text.clone().unwrap_or_default(),
     };
-
-    let push_retrieved = |claim: Claim,
-                          base: f32,
-                          tag: String,
-                          seen_cands: &mut BTreeSet<String>,
-                          out: &mut Vec<(Claim, f32, Vec<String>, bool)>| {
+    let push_cand = |claim: Claim,
+                     base: f32,
+                     tag: String,
+                     ids: &mut BTreeSet<String>,
+                     out: &mut Vec<(Claim, f32, Vec<String>, bool)>| {
         if seen_ids.contains(&claim.id)
-            || seen_cands.contains(&claim.id)
+            || ids.contains(&claim.id)
             || (event.kind == EventKind::ToolResult && claim.kind != ClaimKind::Troubleshooting)
         {
             return false;
@@ -419,31 +380,25 @@ pub fn resolve_plan(
         reasons.push(tag);
         let score = rank_score(base, &claim);
         let is_req = claim.source_kind == SourceKind::UserExplicit && claim.kind == ClaimKind::Rule;
-        seen_cands.insert(claim.id.clone());
+        ids.insert(claim.id.clone());
         out.push((claim, score, reasons, is_req));
         true
     };
 
     if let Some(fts_query) = build_fts_query(&query_text, 12) {
         let fts_sql = format!(
-            "SELECT {CLAIM_SELECT_C}, bm25(claims_fts) AS rank
-             FROM claims_fts JOIN claims c ON c.rowid = claims_fts.rowid
-             WHERE claims_fts MATCH ?1 AND c.namespace = ?2 AND c.status = 'active'
-               AND c.always_boot = 0
-               AND (c.scope_project IS NULL OR c.scope_project = ?3)
-             ORDER BY rank ASC LIMIT 40"
+            "SELECT {CLAIM_SELECT_C}, bm25(claims_fts) AS rank FROM claims_fts JOIN claims c ON c.rowid = claims_fts.rowid WHERE claims_fts MATCH ?1 AND c.namespace = ?2 AND c.status = 'active' AND c.always_boot = 0 AND (c.scope_project IS NULL OR c.scope_project = ?3) ORDER BY rank ASC LIMIT 40"
         );
-        let mut stmt = conn.prepare_cached(&fts_sql)?;
-        let rows = stmt
+        let rows = conn
+            .prepare_cached(&fts_sql)?
             .query_map(params![&fts_query, ns, ctx.scope.project.as_deref()], |r| {
-                Ok((row_to_claim(r)?, r.get::<_, f64>(19)? as f32))
+                Ok((row_to_claim(r)?, r.get::<_, f64>(18)? as f32))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-
         let q_tokens = extract_search_tokens(&query_text);
         for (claim, bm25_raw) in rows {
             let mag = (-bm25_raw).max(0.0);
-            let lex_score = mag / (mag + 4.0);
+            let lex = mag / (mag + 4.0);
             if matches!(event.kind, EventKind::UserMessage | EventKind::ToolResult) {
                 let hay = format!("{} {}", claim.title, claim.cue).to_ascii_lowercase();
                 let hits = q_tokens
@@ -456,19 +411,18 @@ pub fn resolve_plan(
                     continue;
                 }
             }
-            push_retrieved(
+            push_cand(
                 claim,
-                0.65 * lex_score,
-                format!("fts_score={lex_score:.2}"),
-                &mut candidate_id_set,
-                &mut scored_candidates,
+                0.65 * lex,
+                format!("fts_score={lex:.2}"),
+                &mut cand_ids,
+                &mut cands,
             );
         }
     }
 
-    // 4. Optional i8 embedding rerank + independent semantic recall (model-versioned).
     if !matches!(event.kind, EventKind::Boot | EventKind::ToolCall)
-        && let (Some(qvec), Some(model_id)) = (&event.query_embedding, &event.embedding_model)
+        && let Some((model_id, qvec)) = query_vec
     {
         let (ranked, median) = scan_embedding_scores(
             conn,
@@ -481,7 +435,7 @@ pub fn resolve_plan(
         )?;
         let score_map: BTreeMap<&str, f32> =
             ranked.iter().map(|(id, s)| (id.as_str(), *s)).collect();
-        for (claim, score, reasons, _) in &mut scored_candidates {
+        for (claim, score, reasons, _) in &mut cands {
             if let Some(&sim) = score_map.get(claim.id.as_str())
                 && sim >= 0.35
             {
@@ -494,20 +448,18 @@ pub fn resolve_plan(
         } else {
             0.54
         };
-        let get_sql = format!("SELECT {CLAIM_SELECT_COLS} FROM claims WHERE id = ?1");
-        let mut get_stmt = conn.prepare_cached(&get_sql)?;
         let mut added = 0usize;
         for (id, sim) in ranked {
             if sim < floor || added >= 6 {
                 break;
             }
-            if let Ok(claim) = get_stmt.query_row(params![&id], row_to_claim)
-                && push_retrieved(
+            if let Some(claim) = load_claim_by_id(conn, &id)?
+                && push_cand(
                     claim,
                     0.70 * sim,
                     format!("vec_recall={sim:.2}"),
-                    &mut candidate_id_set,
-                    &mut scored_candidates,
+                    &mut cand_ids,
+                    &mut cands,
                 )
             {
                 added += 1;
@@ -515,14 +467,12 @@ pub fn resolve_plan(
         }
     }
 
-    // 5. Rank and enforce item/token budgets.
-    scored_candidates.sort_by(|a, b| {
+    cands.sort_by(|a, b| {
         b.3.cmp(&a.3)
             .then_with(|| b.1.total_cmp(&a.1))
             .then_with(|| a.0.id.cmp(&b.0.id))
     });
-
-    for (claim, score, reasons, is_req) in scored_candidates {
+    for (claim, score, reasons, is_req) in cands {
         if required.len() + suggestions.len() >= max_items {
             break;
         }
@@ -540,18 +490,16 @@ pub fn resolve_plan(
             continue;
         }
         used_tokens += est;
-        let item = planned_item(claim, cue, false, is_diag, score, est, reasons);
+        let item = planned(claim, cue, false, is_diag, score, est, reasons);
         if is_req {
             required.push(item);
         } else {
             suggestions.push(item);
         }
     }
-
     Ok(ContextPlan {
         event_id,
         change_seq,
-        full_resync,
         required,
         suggestions,
         invalidations,
@@ -561,11 +509,7 @@ pub fn resolve_plan(
 
 pub fn load_claim_relations(conn: &Connection, claim_id: &str) -> Result<Vec<(String, String)>> {
     Ok(conn
-        .prepare_cached(
-            "SELECT relation, dst_id FROM claim_edges WHERE src_id = ?1
-             UNION ALL
-             SELECT ('incoming:' || relation), src_id FROM claim_edges WHERE dst_id = ?1",
-        )?
+        .prepare_cached("SELECT relation, dst_id FROM claim_edges WHERE src_id = ?1 UNION ALL SELECT ('incoming:' || relation), src_id FROM claim_edges WHERE dst_id = ?1")?
         .query_map(params![claim_id], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
@@ -576,78 +520,53 @@ pub fn explain_query(
     ctx: &ResolveContext,
     event_hint: Option<&ResolveEvent>,
 ) -> Result<CoreExplainReport> {
-    let now = now_ms();
-    let ns = &ctx.scope.namespace;
+    let (now, ns) = (now_ms(), &ctx.scope.namespace);
     let change_seq = current_change_seq(conn, ns)?;
-    let fallback_event = ResolveEvent {
-        text: Some(query.to_string()),
+    let fallback = ResolveEvent {
+        text: Some(query.into()),
         ..ResolveEvent::default()
     };
-    let ev = event_hint.unwrap_or(&fallback_event);
-
+    let ev = event_hint.unwrap_or(&fallback);
     let (mut claims, mut seen) = (Vec::new(), BTreeSet::new());
     if let Some(fts) = build_fts_query(query, 12) {
         let sql = format!(
-            "SELECT {CLAIM_SELECT_C} FROM claims_fts JOIN claims c ON c.rowid = claims_fts.rowid
-             WHERE claims_fts MATCH ?1 AND c.namespace = ?2
-               AND (c.scope_project IS NULL OR c.scope_project = ?3) LIMIT 25"
+            "SELECT {CLAIM_SELECT_C} FROM claims_fts JOIN claims c ON c.rowid = claims_fts.rowid WHERE claims_fts MATCH ?1 AND c.namespace = ?2 AND (c.scope_project IS NULL OR c.scope_project = ?3) LIMIT 25"
         );
-        for c in query_claims(conn, &sql, params![&fts, ns, ctx.scope.project.as_deref()])? {
-            if seen.insert(c.id.clone()) {
-                claims.push(c);
-            }
-        }
+        claims.extend(
+            query_claims(conn, &sql, params![&fts, ns, ctx.scope.project.as_deref()])?
+                .into_iter()
+                .filter(|c| seen.insert(c.id.clone())),
+        );
     }
-
     if claims.len() < 10 && !query.trim().is_empty() {
         let like = format!("%{}%", query.trim());
         let sql = format!(
-            "SELECT {CLAIM_SELECT_COLS} FROM claims
-             WHERE namespace = ?1 AND (scope_project IS NULL OR scope_project = ?2)
-               AND (key LIKE ?3 OR title LIKE ?3 OR cue LIKE ?3)
-             ORDER BY updated_at_ms DESC LIMIT 15"
+            "SELECT {CLAIM_SELECT_COLS} FROM claims WHERE namespace = ?1 AND (scope_project IS NULL OR scope_project = ?2) AND (key LIKE ?3 OR title LIKE ?3 OR cue LIKE ?3) ORDER BY updated_at_ms DESC LIMIT 15"
         );
-        for c in query_claims(conn, &sql, params![ns, ctx.scope.project.as_deref(), &like])? {
-            if seen.insert(c.id.clone()) {
-                claims.push(c);
-            }
-        }
+        claims.extend(
+            query_claims(conn, &sql, params![ns, ctx.scope.project.as_deref(), &like])?
+                .into_iter()
+                .filter(|c| seen.insert(c.id.clone())),
+        );
     }
-
-    let mut ev_stmt = conn.prepare_cached(
-        "SELECT COUNT(*), COUNT(DISTINCT origin_id) FROM evidences WHERE claim_id = ?1",
-    )?;
-
     let mut entries = Vec::with_capacity(claims.len());
     for claim in claims {
-        if (claim.scope.project.is_some() && claim.scope.project != ctx.scope.project)
-            || (claim.scope.user.is_some()
-                && ctx.scope.user.is_some()
-                && claim.scope.user != ctx.scope.user)
-        {
+        if claim.scope.project.is_some() && claim.scope.project != ctx.scope.project {
             continue;
         }
         let (would_select, matched_reasons, missed_reasons) =
             evaluate_claim_match(&claim, ctx, ev, now);
-        let (evidence_count, independent_origin_count): (usize, usize) = ev_stmt
-            .query_row(params![&claim.id], |r| {
-                Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)? as usize))
-            })
-            .unwrap_or((0, 0));
         let relations = load_claim_relations(conn, &claim.id)?;
         entries.push(CoreExplainEntry {
             claim,
             would_select,
             matched_reasons,
             missed_reasons,
-            evidence_count,
-            independent_origin_count,
             relations,
         });
     }
-
     Ok(CoreExplainReport {
-        query: query.to_string(),
+        query: query.into(),
         change_seq,
         entries,
     })

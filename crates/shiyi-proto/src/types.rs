@@ -1,79 +1,45 @@
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
-pub const VERSION: &str = match option_env!("SHIYI_VERSION") {
-    Some(v) if !v.is_empty() => v,
-    _ => env!("CARGO_PKG_VERSION"),
-};
-pub const DEFAULT_NAMESPACE: &str = "default";
-pub const DEFAULT_L0_TOKEN_BUDGET: usize = 600;
-pub const MAX_L0_TOKEN_BUDGET: usize = 1200;
-pub const DEFAULT_TOTAL_TOKEN_BUDGET: usize = 1200;
-pub const DEFAULT_UNDO_RETENTION_DAYS: u64 = 30;
+use crate::DEFAULT_NAMESPACE;
 
-#[derive(Debug, Error)]
-pub enum CoreError {
-    #[cfg(feature = "engine")]
-    #[error("database error: {0}")]
-    Db(#[from] rusqlite::Error),
-    #[error("serialization error: {0}")]
-    Json(#[from] serde_json::Error),
-    #[error("not found: {0}")]
-    NotFound(String),
-    #[error("revision conflict: expected rev {expected}, current rev {current}")]
-    RevConflict { expected: u64, current: u64 },
-    #[error("permission denied: {0}")]
-    PermissionDenied(String),
-    #[error("validation error: {0}")]
-    Validation(String),
-    #[error("supersession cycle detected")]
-    CycleDetected,
+fn default_namespace() -> String {
+    DEFAULT_NAMESPACE.to_string()
 }
 
-pub type Result<T> = std::result::Result<T, CoreError>;
+fn default_priority() -> i32 {
+    50
+}
+
+fn default_actor() -> String {
+    "agent".to_string()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
     #[serde(default = "default_namespace")]
     pub namespace: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task: Option<String>,
-}
-
-fn default_namespace() -> String {
-    DEFAULT_NAMESPACE.to_string()
 }
 
 impl Default for Scope {
     fn default() -> Self {
         Self {
             namespace: default_namespace(),
-            user: None,
             project: None,
             workspace: None,
             agent: None,
-            task: None,
         }
     }
 }
 
 impl Scope {
-    fn fields(&self) -> [&Option<String>; 5] {
-        [
-            &self.user,
-            &self.project,
-            &self.workspace,
-            &self.agent,
-            &self.task,
-        ]
+    fn fields(&self) -> [&Option<String>; 3] {
+        [&self.project, &self.workspace, &self.agent]
     }
 
     /// Specificity count used for ranking and scope-widening checks.
@@ -181,9 +147,8 @@ pub enum ActorRole {
     #[default]
     Agent,
     Organizer,
-    Extractor,
 }
-impl_str_enum!(ActorRole, Agent, User => "user", Agent => "agent", Organizer => "organizer", Extractor => "extractor");
+impl_str_enum!(ActorRole, Agent, User => "user", Agent => "agent", Organizer => "organizer");
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -219,31 +184,6 @@ pub struct Conditions {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EvidenceInput {
-    pub source_kind: SourceKind,
-    pub summary: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub derived_from_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub observed_at_ms: Option<i64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Evidence {
-    pub id: String,
-    pub namespace: String,
-    pub claim_id: Option<String>,
-    pub source_kind: SourceKind,
-    pub origin_id: String,
-    pub derived_from_id: Option<String>,
-    pub summary: String,
-    pub observed_at_ms: i64,
-    pub created_by: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Claim {
     pub id: String,
     pub key: String,
@@ -257,8 +197,6 @@ pub struct Claim {
     pub body: String,
     pub conditions: Conditions,
     pub priority: i32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub valid_from_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_until_ms: Option<i64>,
     pub rev: u64,
@@ -288,13 +226,7 @@ pub struct ClaimDraft {
     #[serde(default = "default_priority")]
     pub priority: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub valid_from_ms: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_until_ms: Option<i64>,
-}
-
-fn default_priority() -> i32 {
-    50
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -352,10 +284,6 @@ pub struct ProposalInput {
     pub op: ProposalOp,
     #[serde(default)]
     pub reason: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub evidences: Vec<EvidenceInput>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -389,10 +317,6 @@ pub struct BatchProposalRequest {
     #[serde(default = "default_actor")]
     pub actor_id: String,
     pub proposals: Vec<ProposalInput>,
-}
-
-fn default_actor() -> String {
-    "agent".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -433,10 +357,6 @@ pub struct ResolveEvent {
     pub error_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_change_seq: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub query_embedding: Option<Vec<f32>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub embedding_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -476,7 +396,6 @@ pub enum ContextAction {
 pub struct ContextPlan {
     pub event_id: String,
     pub change_seq: u64,
-    pub full_resync: bool,
     pub required: Vec<PlannedItem>,
     pub suggestions: Vec<PlannedItem>,
     pub invalidations: Vec<InvalidationEntry>,
@@ -489,8 +408,6 @@ pub struct CoreExplainEntry {
     pub would_select: bool,
     pub matched_reasons: Vec<String>,
     pub missed_reasons: Vec<String>,
-    pub evidence_count: usize,
-    pub independent_origin_count: usize,
     pub relations: Vec<(String, String)>,
 }
 
@@ -527,14 +444,5 @@ pub struct MaintainReport {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimDetail {
     pub claim: Claim,
-    pub evidences: Vec<Evidence>,
     pub relations: Vec<(String, String)>,
-}
-
-pub trait Embedder: Send + Sync {
-    fn model_id(&self) -> &str;
-    fn embed(&self, text: &str) -> Result<Vec<f32>>;
-    fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        texts.iter().map(|t| self.embed(t)).collect()
-    }
 }

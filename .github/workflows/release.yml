@@ -107,7 +107,7 @@ jobs:
           pack_unix "shiyi-${target}" "target/${target}/release/shiyi" "shiyi"
 
           # 2. Full local standalone client (`shiyi-local`, installs as `shiyi`)
-          cargo build --release --locked --target "${target}" -p shiyi --features local --bin shiyi
+          cargo build --release --locked --target "${target}" -p shiyi --no-default-features --features local --bin shiyi
           "target/${target}/release/shiyi" --version | grep -q '(local)'
           "target/${target}/release/shiyi" skill >/dev/null
           check_musl "target/${target}/release/shiyi"
@@ -150,7 +150,7 @@ jobs:
           Pack-Zip -Stem "shiyi-$target" -BinSrc "target/$target/release/shiyi.exe" -BinName 'shiyi.exe'
 
           # 2. Full local standalone client (`shiyi-local`, installs as `shiyi.exe`)
-          cargo build --release --locked --target $target -p shiyi --features local --bin shiyi
+          cargo build --release --locked --target $target -p shiyi --no-default-features --features local --bin shiyi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $verLocal = & "target/$target/release/shiyi.exe" --version
           if ($verLocal -notmatch '\(local\)') { throw "Unexpected local version: $verLocal" }

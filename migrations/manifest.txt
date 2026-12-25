@@ -1,4 +1,4 @@
-# Shiyi (拾遗) upgrade stops and migrations (ordered oldest to newest).
+# Shiyi upgrade stops and migrations (ordered oldest to newest).
 #
 # stop <epoch_start_version> <prev_epoch_last_tag>
 # migrate <version>

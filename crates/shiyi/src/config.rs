@@ -1,9 +1,9 @@
 use std::{collections::BTreeMap, env, fs, path::PathBuf};
 
-use serde::Deserialize;
-use shiyi_core::DEFAULT_NAMESPACE;
+use serde_json::Value;
 #[cfg(feature = "local")]
 use shiyi_core::embed::EmbeddingConfig;
+use shiyi_proto::DEFAULT_NAMESPACE;
 
 #[derive(Debug, Clone, Default)]
 pub struct ClientConfigOverrides {
@@ -14,8 +14,6 @@ pub struct ClientConfigOverrides {
     #[cfg(feature = "local")]
     pub db_path: Option<PathBuf>,
     pub namespace: Option<String>,
-    #[cfg(not(feature = "local"))]
-    pub timeout_ms: Option<u64>,
 }
 
 #[cfg(not(feature = "local"))]
@@ -39,31 +37,6 @@ pub struct ResolvedClientConfig {
     pub state_dir: PathBuf,
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct ClientConfigFile {
-    #[cfg(not(feature = "local"))]
-    url: Option<String>,
-    #[cfg(not(feature = "local"))]
-    token: Option<String>,
-    #[cfg(feature = "local")]
-    db_path: Option<String>,
-    namespace: Option<String>,
-    #[cfg(not(feature = "local"))]
-    resolve_timeout_ms: Option<u64>,
-    #[cfg(feature = "local")]
-    embedding_url: Option<String>,
-    #[cfg(feature = "local")]
-    embedding_api_key: Option<String>,
-    #[cfg(feature = "local")]
-    embedding_model: Option<String>,
-    #[cfg(feature = "local")]
-    embedding_dimensions: Option<usize>,
-    #[cfg(feature = "local")]
-    embedding_timeout_ms: Option<u64>,
-    #[cfg(feature = "local")]
-    invocation_log_retention_days: Option<u64>,
-}
-
 fn clean(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
@@ -74,13 +47,9 @@ pub fn home_shiyi_dir_with<F: Fn(&str) -> Option<String>>(env_get: &F) -> PathBu
         .or_else(|| {
             clean(env_get("HOME"))
                 .or_else(|| clean(env_get("USERPROFILE")))
-                .map(|h| PathBuf::from(h).join(".config").join("shiyi"))
+                .map(|h| PathBuf::from(h).join(".config/shiyi"))
         })
         .unwrap_or_else(|| env::temp_dir().join("shiyi"))
-}
-
-pub fn home_shiyi_dir() -> PathBuf {
-    home_shiyi_dir_with(&|k| env::var(k).ok())
 }
 
 pub fn parse_dotenv(content: &str) -> BTreeMap<String, String> {
@@ -88,15 +57,12 @@ pub fn parse_dotenv(content: &str) -> BTreeMap<String, String> {
     for raw in content.lines() {
         let line = raw.trim();
         let line = line.strip_prefix("export ").map_or(line, str::trim_start);
-        let Some((k, v)) = (!line.is_empty() && !line.starts_with('#'))
+        if let Some((k, v)) = (!line.is_empty() && !line.starts_with('#'))
             .then(|| line.split_once('='))
             .flatten()
-        else {
-            continue;
-        };
-        let key = k.trim();
-        if !key.is_empty() {
-            map.insert(key.to_string(), parse_dotenv_value(v.trim()));
+            && !k.trim().is_empty()
+        {
+            map.insert(k.trim().into(), parse_dotenv_value(v.trim()));
         }
     }
     map
@@ -106,7 +72,7 @@ fn parse_dotenv_value(raw: &str) -> String {
     if let Some(rest) = raw.strip_prefix('\'')
         && let Some(end) = rest.find('\'')
     {
-        return rest[..end].to_string();
+        return rest[..end].into();
     }
     if let Some(rest) = raw.strip_prefix('"') {
         let (mut out, mut chars) = (String::with_capacity(rest.len()), rest.chars());
@@ -118,10 +84,7 @@ fn parse_dotenv_value(raw: &str) -> String {
                     Some('r') => out.push('\r'),
                     Some('t') => out.push('\t'),
                     Some(esc @ ('"' | '\\')) => out.push(esc),
-                    Some(other) => {
-                        out.push('\\');
-                        out.push(other);
-                    }
+                    Some(o) => out.push_str(&format!("\\{o}")),
                     None => out.push('\\'),
                 },
                 _ => out.push(c),
@@ -129,7 +92,7 @@ fn parse_dotenv_value(raw: &str) -> String {
         }
         return out;
     }
-    raw.split(" #").next().unwrap_or(raw).trim().to_string()
+    raw.split(" #").next().unwrap_or(raw).trim().into()
 }
 
 pub fn load_client_config(overrides: &ClientConfigOverrides) -> ResolvedClientConfig {
@@ -147,47 +110,44 @@ pub fn resolve_client_config_with<F: Fn(&str) -> Option<String>>(
     let dotenv = fs::read_to_string(&dotenv_path)
         .map(|s| parse_dotenv(&s))
         .unwrap_or_default();
-    let get = |k: &str| clean(env_get(k)).or_else(|| clean(dotenv.get(k).cloned()));
-
-    let cfg_path = get("SHIYI_CONFIG")
+    let get_env = |k: &str| clean(env_get(k)).or_else(|| clean(dotenv.get(k).cloned()));
+    let cfg_path = get_env("SHIYI_CONFIG")
         .map(PathBuf::from)
         .unwrap_or_else(|| base_dir.join("client.json"));
-    let file: ClientConfigFile = fs::read(&cfg_path)
+    let file: Value = fs::read(&cfg_path)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-
+        .unwrap_or(Value::Null);
+    let get = |env_k: &str, json_k: &str| {
+        get_env(env_k).or_else(|| clean(file.get(json_k).and_then(Value::as_str).map(String::from)))
+    };
+    let get_u64 = |env_k: &str, json_k: &str| {
+        get_env(env_k)
+            .and_then(|v| v.parse::<u64>().ok())
+            .or_else(|| file.get(json_k).and_then(Value::as_u64))
+    };
     let namespace = clean(overrides.namespace.clone())
-        .or_else(|| get("SHIYI_NAMESPACE"))
-        .or_else(|| clean(file.namespace))
-        .unwrap_or_else(|| DEFAULT_NAMESPACE.to_string());
+        .or_else(|| get("SHIYI_NAMESPACE", "namespace"))
+        .unwrap_or_else(|| DEFAULT_NAMESPACE.into());
 
     #[cfg(not(feature = "local"))]
     {
         ResolvedClientConfig {
             url: clean(overrides.url.clone())
-                .or_else(|| get("SHIYI_URL"))
-                .or_else(|| clean(file.url))
-                .map(|u| u.trim_end_matches('/').to_string()),
-            token: clean(overrides.token.clone())
-                .or_else(|| get("SHIYI_TOKEN"))
-                .or_else(|| clean(file.token)),
+                .or_else(|| get("SHIYI_URL", "url"))
+                .map(|u| u.trim_end_matches('/').into()),
+            token: clean(overrides.token.clone()).or_else(|| get("SHIYI_TOKEN", "token")),
             namespace,
-            resolve_timeout_ms: overrides
-                .timeout_ms
-                .or_else(|| get("SHIYI_TIMEOUT_MS").and_then(|v| v.parse().ok()))
-                .or(file.resolve_timeout_ms),
+            resolve_timeout_ms: get_u64("SHIYI_TIMEOUT_MS", "resolve_timeout_ms"),
             state_dir: base_dir.join("state"),
         }
     }
-
     #[cfg(feature = "local")]
     {
         let db_path = overrides
             .db_path
             .clone()
-            .or_else(|| get("SHIYI_DB").map(PathBuf::from))
-            .or_else(|| clean(file.db_path).map(PathBuf::from))
+            .or_else(|| get("SHIYI_DB", "db_path").map(PathBuf::from))
             .unwrap_or_else(|| base_dir.join("shiyi.db"));
         let data_dir = db_path
             .parent()
@@ -195,36 +155,33 @@ pub fn resolve_client_config_with<F: Fn(&str) -> Option<String>>(
             .map(PathBuf::from)
             .unwrap_or_else(|| base_dir.clone());
         let embedding = match (
-            get("SHIYI_EMBEDDING_URL").or_else(|| clean(file.embedding_url)),
-            get("SHIYI_EMBEDDING_API_KEY").or_else(|| clean(file.embedding_api_key)),
-            get("SHIYI_EMBEDDING_MODEL").or_else(|| clean(file.embedding_model)),
+            get("SHIYI_EMBEDDING_URL", "embedding_url"),
+            get("SHIYI_EMBEDDING_API_KEY", "embedding_api_key"),
+            get("SHIYI_EMBEDDING_MODEL", "embedding_model"),
         ) {
             (Some(url), Some(api_key), Some(model)) => Some(EmbeddingConfig {
                 url,
                 api_key,
                 model,
-                dimensions: get("SHIYI_EMBEDDING_DIMENSIONS")
-                    .and_then(|v| v.parse().ok())
-                    .or(file.embedding_dimensions)
+                dimensions: get_u64("SHIYI_EMBEDDING_DIMENSIONS", "embedding_dimensions")
+                    .map(|d| d as usize)
                     .filter(|&d| d > 0),
-                timeout_ms: get("SHIYI_EMBEDDING_TIMEOUT_MS")
-                    .and_then(|v| v.parse().ok())
-                    .or(file.embedding_timeout_ms)
+                timeout_ms: get_u64("SHIYI_EMBEDDING_TIMEOUT_MS", "embedding_timeout_ms")
                     .unwrap_or(800)
                     .max(100),
             }),
             _ => None,
         };
-        let retention = get("SHIYI_INVOCATION_LOG_RETENTION_DAYS")
-            .and_then(|v| v.parse().ok())
-            .or(file.invocation_log_retention_days)
-            .unwrap_or(30);
         ResolvedClientConfig {
             db_path,
             data_dir,
             namespace,
             embedding,
-            invocation_log_retention_days: retention,
+            invocation_log_retention_days: get_u64(
+                "SHIYI_INVOCATION_LOG_RETENTION_DAYS",
+                "invocation_log_retention_days",
+            )
+            .unwrap_or(30),
             state_dir: base_dir.join("state"),
         }
     }

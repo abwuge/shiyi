@@ -10,8 +10,9 @@ Production Rust source lines (`crates/<crate>/src/**/*.rs`) are hard-capped per 
 
 | Crate | Responsibility | Hard Budget |
 |---|---|---:|
-| `crates/shiyi-core` | Shared protocol types, secret redaction, and feature-gated (`engine`, `embed`) SQLite WAL + FTS5 + `i8` embedding core, governance, audit + `SKILL.md`, invocation telemetry, and MCP JSON-RPC handler | <= 3,000 LOC |
-| `crates/shiyi` | Client binary (`shiyi`): thin remote client by default (zero SQLite), or full standalone local build (`--features local`, with embedded engine, embeddings, and telemetry; no HTTP server or OAuth) | <= 300 LOC |
+| `crates/shiyi-proto` | Zero-database shared protocol types, secret redaction, token estimation, constants, and embedded `SKILL.md` | <= 600 LOC |
+| `crates/shiyi-core` | Synchronous SQLite WAL + FTS5 + `i8` embedding core, governance, audit, invocation telemetry, runtime bootstrap, and MCP JSON-RPC handler | <= 3,000 LOC |
+| `crates/shiyi` | Client binary (`shiyi`): thin remote client by default (zero SQLite), or full standalone local build (`--no-default-features --features local`) | <= 1,200 LOC |
 | `crates/shiyid` | Centralized Linux/Docker server binary (`shiyid`): Streamable HTTP `/mcp`, Bearer auth, and OAuth 2.1 + PKCE + DCR | <= 1,200 LOC |
 
 ### Test Budgets (Per-Test LOC, Dynamic Count, Helper Cap)
@@ -20,7 +21,7 @@ Tests are bounded by per-test size and dynamic per-crate count rather than a fla
 
 - **Single test function**: every `#[test]` / `#[tokio::test]` function (across both `tests/` and `src/`) must be `<= 160` LOC.
 - **Test count per crate (dynamic)**: `<= 2 + min(actual_prod_loc, prod_budget) // 300`.
-  - Under current budgets, maximum counts are: `shiyi-core <= 12`, `shiyi <= 3`, `shiyid <= 6`.
+  - Under current budgets, maximum counts are: `shiyi-proto <= 4`, `shiyi-core <= 12`, `shiyi <= 6`, `shiyid <= 6`.
   - Capping the input at `prod_budget` prevents bloated production code from unlocking extra test slots.
 - **Test helper/fixture code**: non-test lines in `crates/<crate>/tests/**/*.rs` must be `<= 120` LOC per crate to prevent hiding test logic outside `#[test]` bodies.
 

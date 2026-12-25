@@ -4,10 +4,11 @@ use std::{
     time::Duration,
 };
 
-use crate::{CoreError, Embedder, Result, VERSION};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
+
+use crate::{CoreError, Embedder, Result, VERSION};
 
 const CACHE_CAPACITY: usize = 256;
 const MIN_BATCH_TIMEOUT_MS: u64 = 15_000;
@@ -34,22 +35,6 @@ impl EmbeddingConfig {
 struct QueryCache {
     map: HashMap<String, Vec<f32>>,
     order: VecDeque<String>,
-}
-
-impl QueryCache {
-    fn insert(&mut self, key: String, vec: Vec<f32>) {
-        if let Some(slot) = self.map.get_mut(&key) {
-            *slot = vec;
-            return;
-        }
-        if self.order.len() >= CACHE_CAPACITY
-            && let Some(oldest) = self.order.pop_front()
-        {
-            self.map.remove(&oldest);
-        }
-        self.order.push_back(key.clone());
-        self.map.insert(key, vec);
-    }
 }
 
 #[derive(Serialize)]
@@ -191,16 +176,11 @@ impl Embedder for OpenAiEmbedder {
         if key.is_empty() {
             return Ok(Vec::new());
         }
-        if let Some(hit) = self
-            .cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .map
-            .get(key)
-            .cloned()
-        {
-            return Ok(hit);
+        let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.map.get(key) {
+            return Ok(hit.clone());
         }
+        drop(cache);
         let vec = self
             .fetch_embeddings(
                 &[key.into()],
@@ -209,10 +189,16 @@ impl Embedder for OpenAiEmbedder {
             )?
             .pop()
             .ok_or_else(|| CoreError::Validation("empty embedding response".into()))?;
-        self.cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key.into(), vec.clone());
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if !cache.map.contains_key(key) {
+            if cache.order.len() >= CACHE_CAPACITY
+                && let Some(oldest) = cache.order.pop_front()
+            {
+                cache.map.remove(&oldest);
+            }
+            cache.order.push_back(key.into());
+        }
+        cache.map.insert(key.into(), vec.clone());
         Ok(vec)
     }
 

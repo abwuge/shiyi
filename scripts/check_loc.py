@@ -19,8 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PROD_LOC_BUDGETS: dict[str, int] = {
+    "shiyi-proto": 600,
     "shiyi-core": 3000,
-    "shiyi": 300,
+    "shiyi": 1200,
     "shiyid": 1200,
 }
 

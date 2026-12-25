@@ -23,7 +23,7 @@ FORCE=0
 
 usage() {
   cat <<'EOF'
-Install Shiyi (拾遗) binaries and optionally configure a client or server.
+Install Shiyi binaries and optionally configure a client or server.
 
 Usage:
   install.sh [options]
@@ -725,7 +725,7 @@ configure_codex() {
   else
     cat > "$hooks_path" <<EOF
 {
-  "description": "Shiyi (拾遗) proactive memory hooks for OpenAI Codex",
+  "description": "Shiyi proactive memory hooks for OpenAI Codex",
   "hooks": {
     "SessionStart": [
       {

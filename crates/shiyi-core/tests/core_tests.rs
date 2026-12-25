@@ -1,7 +1,7 @@
 use shiyi_core::{
     ActorRole, BatchProposalRequest, ClaimDraft, ClaimKind, ClaimStatus, Conditions, ContextAction,
-    DirectiveLevel, EventKind, EvidenceInput, MemoryEngine, ProposalInput, ProposalOp,
-    ProposalVerdict, ResolveContext, ResolveEvent, Scope, SourceKind, redact_secrets,
+    DirectiveLevel, EventKind, MemoryEngine, ProposalInput, ProposalOp, ProposalVerdict,
+    ResolveContext, ResolveEvent, Scope, SourceKind, redact_secrets,
 };
 
 fn mk_draft(
@@ -26,7 +26,6 @@ fn mk_draft(
         body: String::new(),
         conditions: Conditions::default(),
         priority: 50,
-        valid_from_ms: None,
         valid_until_ms: None,
     }
 }
@@ -44,8 +43,6 @@ fn mk_prop(op: ProposalOp, reason: &str) -> ProposalInput {
     ProposalInput {
         op,
         reason: reason.into(),
-        evidences: vec![],
-        expires_at_ms: None,
     }
 }
 
@@ -96,18 +93,10 @@ fn governance_prevents_untrusted_and_organizer_escalation() {
     let user_req = mk_batch(
         ActorRole::User,
         "hxwu",
-        vec![ProposalInput {
-            op: ProposalOp::Create { draft: rule },
-            reason: "explicit user policy".into(),
-            evidences: vec![EvidenceInput {
-                source_kind: SourceKind::UserExplicit,
-                summary: "User prohibited force pushing main".into(),
-                origin_id: None,
-                derived_from_id: None,
-                observed_at_ms: None,
-            }],
-            expires_at_ms: None,
-        }],
+        vec![mk_prop(
+            ProposalOp::Create { draft: rule },
+            "explicit user policy",
+        )],
     );
     let user_res = engine.submit_batch(&user_req).unwrap();
     assert_eq!(user_res.outcomes[0].verdict, ProposalVerdict::Accepted);
@@ -140,7 +129,7 @@ fn governance_prevents_untrusted_and_organizer_escalation() {
     );
     let auto_res = engine
         .submit_batch(&mk_batch(
-            ActorRole::Extractor,
+            ActorRole::Agent,
             "extract-1",
             vec![mk_prop(ProposalOp::Create { draft: auto }, "inferred")],
         ))
@@ -195,7 +184,6 @@ fn undo_batch_protects_subsequent_edits_and_purge_clears_history() {
         )
     };
 
-    // Create two autonomous claims.
     let init = engine
         .submit_batch(&mk_batch(
             ActorRole::Agent,
@@ -233,7 +221,6 @@ fn undo_batch_protects_subsequent_edits_and_purge_clears_history() {
     let id_a = init.outcomes[0].claim_id.clone().unwrap();
     let id_b = init.outcomes[1].claim_id.clone().unwrap();
 
-    // Organizer updates both claims in one batch, then user edits claim A.
     let org = engine
         .submit_batch(&mk_batch(
             ActorRole::Organizer,
@@ -257,7 +244,6 @@ fn undo_batch_protects_subsequent_edits_and_purge_clears_history() {
         ))
         .unwrap();
 
-    // Undo organizer batch: B is safely reverted, A is protected as a conflict.
     let undo = engine
         .undo_batch(&org.batch_id, "hxwu", "revert tidy")
         .unwrap();
@@ -269,9 +255,8 @@ fn undo_batch_protects_subsequent_edits_and_purge_clears_history() {
     let detail_b = engine.get_claim(&id_b, "default").unwrap();
     assert_eq!(detail_a.claim.cue, "User manual refinement A");
     assert_eq!(detail_b.claim.cue, "Use cargo clippy before commit");
-    assert_eq!(detail_b.claim.rev, 3); // monotonic rev!
+    assert_eq!(detail_b.claim.rev, 3);
 
-    // Purge permanently clears content and prevents undo resurrection.
     let (purged, _) = engine
         .transition_status(
             &id_b,
@@ -294,52 +279,33 @@ fn bilingual_fts_explain_and_secret_redaction() {
     assert!(!redacted.contains("abcdefghijklmnopqrstuvwxyz"));
     assert!(!redacted.contains("secretTokenValue99887766"));
 
+    let mut draft = mk_draft(
+        Some("ops/caddy"),
+        Some("infra"),
+        ClaimKind::Rule,
+        SourceKind::UserExplicit,
+        "Caddy reverse proxy rule",
+        "Use Cloudflare proxied CNAME to amd-2.hxwu.top (反向代理域名规则)",
+    );
+    draft.body = "Keep host ports 80/443 on Caddy only.".into();
+    draft.priority = 10;
     engine
-        .submit_batch(&BatchProposalRequest {
-            namespace: "default".into(),
-            actor_role: ActorRole::User,
-            actor_id: "hxwu".into(),
-            proposals: vec![ProposalInput {
-                op: ProposalOp::Create {
-                    draft: ClaimDraft {
-                        key: Some("ops/caddy".into()),
-                        scope: Scope {
-                            namespace: "default".into(),
-                            project: Some("infra".into()),
-                            ..Scope::default()
-                        },
-                        kind: ClaimKind::Rule,
-                        source_kind: SourceKind::UserExplicit,
-                        directive_level: DirectiveLevel::Normal,
-                        title: "Caddy reverse proxy rule".into(),
-                        cue: "Use Cloudflare proxied CNAME to amd-2.hxwu.top (反向代理域名规则)"
-                            .into(),
-                        body: "Keep host ports 80/443 on Caddy only.".into(),
-                        conditions: Conditions::default(),
-                        priority: 10,
-                        valid_from_ms: None,
-                        valid_until_ms: None,
-                    },
-                },
-                reason: "infra rule".into(),
-                evidences: vec![],
-                expires_at_ms: None,
-            }],
-        })
+        .submit_batch(&mk_batch(
+            ActorRole::User,
+            "hxwu",
+            vec![mk_prop(ProposalOp::Create { draft }, "infra rule")],
+        ))
         .unwrap();
 
-    // Mixed Chinese query finds the claim via CJK bigram tokenization and key prefix filter.
     let found = engine
         .search("default", Some("infra"), Some("ops/"), "反向代理", 5)
         .unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].key, "ops/caddy");
 
-    // Lookup by key returns the same claim.
     let by_key = engine.get_claim("ops/caddy", "default").unwrap();
     assert_eq!(by_key.claim.id, found[0].id);
 
-    // Explain reports matched reasons in-scope and respects project boundary.
     let report = engine
         .explain(
             "Cloudflare CNAME",
@@ -357,7 +323,6 @@ fn bilingual_fts_explain_and_secret_redaction() {
     assert_eq!(report.entries.len(), 1);
     assert!(report.entries[0].would_select);
 
-    // Other project cannot see private project claim through explain().
     let other_report = engine
         .explain(
             "Cloudflare CNAME",
@@ -402,35 +367,23 @@ fn hybrid_semantic_recall_backfill_and_google_key_redaction() {
     assert!(!scrubbed.contains("DummyTestGoogleKey"));
     assert!(scrubbed.contains("[REDACTED:GOOGLE_API_KEY]"));
 
-    // Create a claim BEFORE attaching an embedder to verify backfill_embeddings().
     let engine = MemoryEngine::open_in_memory().unwrap();
+    let mut draft = mk_draft(
+        Some("ops/caddy-timeout"),
+        None,
+        ClaimKind::Troubleshooting,
+        SourceKind::AuthorizedMaintainer,
+        "Caddy upstream gateway timeout",
+        "Inspect upstream health and Caddy reverse proxy logs.",
+    );
+    draft.body = "Check container networking on amd-2.".into();
+    draft.priority = 20;
     engine
-        .submit_batch(&BatchProposalRequest {
-            namespace: "default".into(),
-            actor_role: ActorRole::User,
-            actor_id: "hxwu".into(),
-            proposals: vec![ProposalInput {
-                op: ProposalOp::Create {
-                    draft: ClaimDraft {
-                        key: Some("ops/caddy-timeout".into()),
-                        scope: Scope::default(),
-                        kind: ClaimKind::Troubleshooting,
-                        source_kind: SourceKind::AuthorizedMaintainer,
-                        directive_level: DirectiveLevel::Normal,
-                        title: "Caddy upstream gateway timeout".into(),
-                        cue: "Inspect upstream health and Caddy reverse proxy logs.".into(),
-                        body: "Check container networking on amd-2.".into(),
-                        conditions: Conditions::default(),
-                        priority: 20,
-                        valid_from_ms: None,
-                        valid_until_ms: None,
-                    },
-                },
-                reason: "ops note".into(),
-                evidences: vec![],
-                expires_at_ms: None,
-            }],
-        })
+        .submit_batch(&mk_batch(
+            ActorRole::User,
+            "hxwu",
+            vec![mk_prop(ProposalOp::Create { draft }, "ops note")],
+        ))
         .unwrap();
 
     let embedder = std::sync::Arc::new(MockSemanticEmbedder {
@@ -440,7 +393,6 @@ fn hybrid_semantic_recall_backfill_and_google_key_redaction() {
     assert_eq!(engine.backfill_embeddings(16).unwrap(), 1);
     assert_eq!(engine.backfill_embeddings(16).unwrap(), 0);
 
-    // Cross-lingual Chinese query with zero lexical overlap still recalls the English claim.
     let found = engine.search("default", None, None, "网关超时", 5).unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].key, "ops/caddy-timeout");
@@ -449,15 +401,9 @@ fn hybrid_semantic_recall_backfill_and_google_key_redaction() {
         .resolve(
             &ResolveContext::default(),
             &ResolveEvent {
-                event_id: None,
                 kind: EventKind::UserMessage,
                 text: Some("网关超时怎么排查".into()),
-                tool_name: None,
-                command_family: None,
-                error_code: None,
-                last_change_seq: None,
-                query_embedding: None,
-                embedding_model: None,
+                ..ResolveEvent::default()
             },
         )
         .unwrap();
@@ -467,21 +413,16 @@ fn hybrid_semantic_recall_backfill_and_google_key_redaction() {
             .any(|item| item.key == "ops/caddy-timeout")
     );
 
-    // ToolCall events must not invoke the embedder.
     let calls_before = embedder.calls.load(std::sync::atomic::Ordering::SeqCst);
     let _ = engine
         .resolve(
             &ResolveContext::default(),
             &ResolveEvent {
-                event_id: None,
                 kind: EventKind::ToolCall,
                 text: Some("git status".into()),
                 tool_name: Some("run_command".into()),
                 command_family: Some("git".into()),
-                error_code: None,
-                last_change_seq: None,
-                query_embedding: None,
-                embedding_model: None,
+                ..ResolveEvent::default()
             },
         )
         .unwrap();
@@ -494,63 +435,37 @@ fn hybrid_semantic_recall_backfill_and_google_key_redaction() {
 #[test]
 fn resolve_suppresses_body_only_cjk_noise_and_non_diagnostic_tool_results() {
     let engine = MemoryEngine::open_in_memory().unwrap();
+    let mut noisy = mk_draft(
+        Some("skills/cann-codecheck"),
+        None,
+        ClaimKind::Rule,
+        SourceKind::AuthorizedMaintainer,
+        "ascend codecheck refactor boundaries",
+        "Guard divisors locally when splitting CANN functions.",
+    );
+    noisy.body = "我读取原始报告和日志，检查调用链保证。".into();
+    noisy.priority = 20;
+
+    let mut conv = mk_draft(
+        Some("shiyi/conventions"),
+        Some("shiyi"),
+        ClaimKind::Rule,
+        SourceKind::UserExplicit,
+        "Shiyi project conventions",
+        "Use MITNC-1.0 and pure English for Shiyi.",
+    );
+    conv.conditions.keywords = vec!["shiyi".into()];
+    conv.priority = 15;
+
     engine
-        .submit_batch(&BatchProposalRequest {
-            namespace: "default".into(),
-            actor_role: ActorRole::User,
-            actor_id: "hxwu".into(),
-            proposals: vec![
-                ProposalInput {
-                    op: ProposalOp::Create {
-                        draft: ClaimDraft {
-                            key: Some("skills/cann-codecheck".into()),
-                            scope: Scope::default(),
-                            kind: ClaimKind::Rule,
-                            source_kind: SourceKind::AuthorizedMaintainer,
-                            directive_level: DirectiveLevel::Normal,
-                            title: "ascend codecheck refactor boundaries".into(),
-                            cue: "Guard divisors locally when splitting CANN functions.".into(),
-                            body: "我读取原始报告和日志，检查调用链保证。".into(),
-                            conditions: Conditions::default(),
-                            priority: 20,
-                            valid_from_ms: None,
-                            valid_until_ms: None,
-                        },
-                    },
-                    reason: "migrated note".into(),
-                    evidences: vec![],
-                    expires_at_ms: None,
-                },
-                ProposalInput {
-                    op: ProposalOp::Create {
-                        draft: ClaimDraft {
-                            key: Some("shiyi/conventions".into()),
-                            scope: Scope {
-                                namespace: "default".into(),
-                                project: Some("shiyi".into()),
-                                ..Scope::default()
-                            },
-                            kind: ClaimKind::Rule,
-                            source_kind: SourceKind::UserExplicit,
-                            directive_level: DirectiveLevel::Normal,
-                            title: "Shiyi project conventions".into(),
-                            cue: "Use MITNC-1.0 and pure English for Shiyi.".into(),
-                            body: String::new(),
-                            conditions: Conditions {
-                                keywords: vec!["shiyi".into()],
-                                ..Conditions::default()
-                            },
-                            priority: 15,
-                            valid_from_ms: None,
-                            valid_until_ms: None,
-                        },
-                    },
-                    reason: "project rule".into(),
-                    evidences: vec![],
-                    expires_at_ms: None,
-                },
+        .submit_batch(&mk_batch(
+            ActorRole::User,
+            "hxwu",
+            vec![
+                mk_prop(ProposalOp::Create { draft: noisy }, "migrated note"),
+                mk_prop(ProposalOp::Create { draft: conv }, "project rule"),
             ],
-        })
+        ))
         .unwrap();
 
     let ctx = ResolveContext {
@@ -562,20 +477,13 @@ fn resolve_suppresses_body_only_cjk_noise_and_non_diagnostic_tool_results() {
         ..ResolveContext::default()
     };
 
-    // Rare CJK bigrams buried only in the body must not pull an unrelated English-titled rule.
     let user_plan = engine
         .resolve(
             &ctx,
             &ResolveEvent {
-                event_id: None,
                 kind: EventKind::UserMessage,
                 text: Some("shiyi有调用日志吗？".into()),
-                tool_name: None,
-                command_family: None,
-                error_code: None,
-                last_change_seq: None,
-                query_embedding: None,
-                embedding_model: None,
+                ..ResolveEvent::default()
             },
         )
         .unwrap();
@@ -594,20 +502,15 @@ fn resolve_suppresses_body_only_cjk_noise_and_non_diagnostic_tool_results() {
             .any(|i| i.key == "skills/cann-codecheck")
     );
 
-    // ToolResult errors must not inject generic keyword rules or non-troubleshooting claims.
     let err_plan = engine
         .resolve(
             &ctx,
             &ResolveEvent {
-                event_id: None,
                 kind: EventKind::ToolResult,
                 text: Some("invalid shiyi proposal batch: unknown variant writer".into()),
                 tool_name: Some("memory_propose".into()),
-                command_family: None,
                 error_code: Some("invalid proposal batch".into()),
-                last_change_seq: None,
-                query_embedding: None,
-                embedding_model: None,
+                ..ResolveEvent::default()
             },
         )
         .unwrap();

@@ -6,71 +6,51 @@ use std::{
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use shiyi_core::{ContextAction, EventKind, ResolveContext, ResolveEvent, Scope};
+use shiyi_proto::{ContextAction, EventKind, ResolveContext, ResolveEvent, Scope};
 
-#[cfg(not(feature = "local"))]
-use crate::client::RemoteConfig;
-use crate::client::ShiyiClient;
-#[cfg(feature = "local")]
-use crate::client::open_local_runtime;
-use crate::config::{ClientConfigOverrides, home_shiyi_dir, load_client_config};
+use crate::{
+    backend::Backend,
+    config::{ClientConfigOverrides, load_client_config},
+};
 
 const SESSION_START_GUIDE: &str = include_str!("../assets/session_start.md");
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HostKind {
-    Antigravity,
-    Codex,
-}
-
 #[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 struct HookInput {
-    #[serde(default, alias = "session_id")]
+    #[serde(alias = "session_id")]
     conversation_id: String,
-    #[serde(default, alias = "workspace_roots")]
+    #[serde(alias = "workspace_roots")]
     workspace_paths: Vec<String>,
-    #[serde(default)]
     artifact_directory_path: String,
-    #[serde(default, alias = "prompt")]
+    #[serde(alias = "prompt")]
     last_user_input: String,
-    #[serde(default, alias = "hook_event_name")]
+    #[serde(alias = "hook_event_name")]
     hook_event_name: String,
-    #[serde(default)]
     cwd: String,
-    #[serde(default)]
     invocation_num: u64,
-    #[serde(default)]
     tool_call: Option<ToolCallPayload>,
-    #[serde(default, alias = "tool_name")]
+    #[serde(alias = "tool_name")]
     codex_tool_name: String,
-    #[serde(default, alias = "tool_input")]
+    #[serde(alias = "tool_input")]
     codex_tool_input: Value,
-    #[serde(default, alias = "tool_response")]
+    #[serde(alias = "tool_response")]
     codex_tool_response: Value,
-    #[serde(default)]
     error: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 struct ToolCallPayload {
-    #[serde(default)]
     name: String,
-    #[serde(default)]
     args: Value,
 }
 
 pub async fn run_hook(
     host_name: &str,
-    codex: bool,
     event_arg: Option<String>,
     overrides: &ClientConfigOverrides,
 ) {
-    if env::var("SHIYI_EXTRACTION_FORK").as_deref() == Ok("1") {
-        println!("{{}}");
-        return;
-    }
     let mut raw = String::new();
     let Ok(input) = io::stdin()
         .read_to_string(&mut raw)
@@ -83,75 +63,39 @@ pub async fn run_hook(
         return;
     };
 
-    let host = if codex || host_name.eq_ignore_ascii_case("codex") {
-        HostKind::Codex
-    } else {
-        HostKind::Antigravity
-    };
+    let codex = host_name.eq_ignore_ascii_case("codex");
     let event_name = event_arg
         .as_deref()
         .filter(|s| !s.is_empty())
         .unwrap_or(input.hook_event_name.as_str());
-    let output = match build_client(&input, overrides) {
-        Some((client, ns)) => dispatch_event(&client, &ns, host, event_name, &input).await,
-        None => json!({}),
+    let cfg = load_client_config(overrides);
+    let state_dir = if !input.artifact_directory_path.is_empty() {
+        PathBuf::from(&input.artifact_directory_path).join("scratch/shiyi")
+    } else {
+        cfg.state_dir.clone()
+    };
+    let output = match Backend::open(&cfg, state_dir, false) {
+        Ok(backend) => dispatch_event(&backend, &cfg.namespace, codex, event_name, &input).await,
+        Err(e) => {
+            eprintln!("shiyi hook: {e}");
+            json!({})
+        }
     };
     println!("{output}");
 }
 
-fn default_state_dir(input: &HookInput) -> PathBuf {
-    if !input.artifact_directory_path.is_empty() {
-        return PathBuf::from(&input.artifact_directory_path).join("scratch/shiyi");
-    }
-    home_shiyi_dir().join("state")
-}
-
-fn build_client(
-    input: &HookInput,
-    overrides: &ClientConfigOverrides,
-) -> Option<(ShiyiClient, String)> {
-    let cfg = load_client_config(overrides);
-    let state_dir = default_state_dir(input);
-    #[cfg(not(feature = "local"))]
-    {
-        let Some(base) = cfg.url else {
-            eprintln!("shiyi hook: remote server URL is not configured");
-            return None;
-        };
-        let mut r = RemoteConfig::new(base, cfg.token, state_dir);
-        if let Some(ms) = cfg.resolve_timeout_ms {
-            r.resolve_timeout_ms = ms;
-        }
-        ShiyiClient::remote(r).ok().map(|c| (c, cfg.namespace))
-    }
-    #[cfg(feature = "local")]
-    {
-        let (engine, invocations) = open_local_runtime(&cfg, false).ok()?;
-        Some((
-            ShiyiClient::local(engine, invocations, state_dir),
-            cfg.namespace,
-        ))
-    }
-}
-
-fn primary_workspace(input: &HookInput) -> Option<&str> {
-    input
-        .workspace_paths
-        .first()
-        .filter(|p| !p.is_empty())
-        .map(String::as_str)
-        .or_else(|| (!input.cwd.is_empty()).then_some(input.cwd.as_str()))
-}
-
 fn effective_tool_call(input: &HookInput) -> Option<(&str, &Value)> {
-    if let Some(tc) = &input.tool_call {
-        return Some((tc.name.as_str(), &tc.args));
-    }
-    (!input.codex_tool_name.is_empty())
-        .then_some((input.codex_tool_name.as_str(), &input.codex_tool_input))
+    input
+        .tool_call
+        .as_ref()
+        .map(|tc| (tc.name.as_str(), &tc.args))
+        .or_else(|| {
+            (!input.codex_tool_name.is_empty())
+                .then_some((input.codex_tool_name.as_str(), &input.codex_tool_input))
+        })
 }
 
-fn build_context(namespace: &str, host: HostKind, input: &HookInput) -> ResolveContext {
+fn build_context(namespace: &str, codex: bool, input: &HookInput) -> ResolveContext {
     let mut active_paths = input.workspace_paths.clone();
     if active_paths.is_empty() && !input.cwd.is_empty() {
         active_paths.push(input.cwd.clone());
@@ -159,34 +103,35 @@ fn build_context(namespace: &str, host: HostKind, input: &HookInput) -> ResolveC
     if let Some((_, args)) = effective_tool_call(input) {
         for key in ["Path", "path", "TargetFile", "file_path"] {
             if let Some(p) = args.get(key).and_then(Value::as_str) {
-                active_paths.push(p.to_string());
+                active_paths.push(p.into());
             }
         }
     }
-    let workspace = primary_workspace(input);
+    let workspace = input
+        .workspace_paths
+        .first()
+        .filter(|p| !p.is_empty())
+        .map(String::as_str)
+        .or_else(|| (!input.cwd.is_empty()).then_some(input.cwd.as_str()));
     let project = workspace
         .and_then(|p| Path::new(p).file_name())
         .and_then(|n| n.to_str())
         .map(ToOwned::to_owned);
-    let agent = match host {
-        HostKind::Antigravity => "antigravity",
-        HostKind::Codex => "codex",
-    };
     ResolveContext {
         scope: Scope {
-            namespace: namespace.to_string(),
+            namespace: namespace.into(),
             project,
             workspace: workspace.map(ToOwned::to_owned),
-            agent: Some(agent.to_string()),
-            ..Scope::default()
+            agent: Some(if codex { "codex" } else { "antigravity" }.into()),
         },
         active_paths,
-        environment: Some(env::consts::OS.to_string()),
+        environment: Some(env::consts::OS.into()),
         ..ResolveContext::default()
     }
 }
 
-fn extract_tool_text(args: &Value) -> (Option<String>, String) {
+fn tool_event_ctx(input: &HookInput) -> Option<(String, Option<String>, String)> {
+    let (name, args) = effective_tool_call(input)?;
     let cmd = args
         .get("CommandLine")
         .or_else(|| args.get("command"))
@@ -198,36 +143,36 @@ fn extract_tool_text(args: &Value) -> (Option<String>, String) {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(s)
-            .to_string()
+            .into()
     });
     let text = if !cmd.is_empty() {
-        cmd.to_string()
+        cmd.into()
     } else if args.is_null() {
         String::new()
     } else {
         args.to_string()
     };
-    (family, text)
+    Some((name.into(), family, text))
 }
 
 fn extract_codex_tool_error(resp: &Value) -> Option<String> {
     match resp {
         Value::String(s) => {
             let l = s.to_ascii_lowercase();
-            let hit = (l.contains("exit code:") && !l.contains("exit code: 0"))
-                || l.contains("command failed")
-                || l.contains("traceback")
-                || l.contains("error:");
-            hit.then(|| s.chars().take(600).collect())
+            ((l.contains("exit code:") && !l.contains("exit code: 0"))
+                || ["command failed", "traceback", "error:"]
+                    .iter()
+                    .any(|p| l.contains(p)))
+            .then(|| s.chars().take(600).collect())
         }
         Value::Object(m) => {
-            let failed = m.get("isError").and_then(Value::as_bool) == Some(true)
+            if m.get("isError").and_then(Value::as_bool) == Some(true)
                 || m.get("ok").and_then(Value::as_bool) == Some(false)
                 || m.get("exit_code")
                     .or_else(|| m.get("exitCode"))
                     .and_then(Value::as_i64)
-                    .is_some_and(|c| c != 0);
-            if failed {
+                    .is_some_and(|c| c != 0)
+            {
                 return Some(resp.to_string().chars().take(600).collect());
             }
             m.get("error")
@@ -251,19 +196,19 @@ fn clean_hook_query(raw: &str) -> String {
         }
     }
     out.push_str(rest);
-    out.trim().to_string()
+    out.trim().into()
 }
 
-fn inject_json(host: HostKind, codex_event: &str, text: String) -> Value {
-    if host == HostKind::Codex {
+fn inject_json(codex: bool, codex_event: &str, text: String) -> Value {
+    if codex {
         json!({ "hookSpecificOutput": { "hookEventName": codex_event, "additionalContext": text } })
     } else {
         json!({ "injectSteps": [{ "systemMessage": { "systemMessage": text } }] })
     }
 }
 
-fn allow_json(host: HostKind) -> Value {
-    if host == HostKind::Codex {
+fn allow_json(codex: bool) -> Value {
+    if codex {
         json!({})
     } else {
         json!({ "decision": "allow" })
@@ -271,19 +216,18 @@ fn allow_json(host: HostKind) -> Value {
 }
 
 async fn dispatch_event(
-    client: &ShiyiClient,
+    backend: &Backend,
     namespace: &str,
-    host: HostKind,
+    codex: bool,
     event_name: &str,
     input: &HookInput,
 ) -> Value {
-    let session_id = if input.conversation_id.is_empty() {
+    let sid = if input.conversation_id.is_empty() {
         "default-session"
     } else {
         input.conversation_id.as_str()
     };
-    let ctx = build_context(namespace, host, input);
-
+    let ctx = build_context(namespace, codex, input);
     match event_name {
         "SessionStart" => {
             let ev = ResolveEvent {
@@ -291,74 +235,65 @@ async fn dispatch_event(
                 ..ResolveEvent::default()
             };
             let guide = SESSION_START_GUIDE.trim();
-            let text = client
-                .resolve_and_pack(session_id, &ctx, ev)
+            let text = backend
+                .resolve_and_pack(sid, &ctx, ev)
                 .await
                 .prompt_block
-                .map_or_else(|| guide.to_string(), |b| format!("{guide}\n\n{b}"));
-            inject_json(host, "SessionStart", text)
+                .map_or_else(|| guide.into(), |b| format!("{guide}\n\n{b}"));
+            inject_json(codex, "SessionStart", text)
         }
         "PreInvocation" | "UserPromptSubmit" => {
-            let mut blocks = client.take_diagnostics(session_id);
+            let mut blocks = backend.take_diagnostics(sid);
             let cleaned = clean_hook_query(&input.last_user_input);
-            if (host == HostKind::Codex || input.invocation_num == 0) && !cleaned.is_empty() {
+            if (codex || input.invocation_num == 0) && !cleaned.is_empty() {
                 let ev = ResolveEvent {
                     kind: EventKind::UserMessage,
                     text: Some(cleaned),
                     ..ResolveEvent::default()
                 };
-                if let Some(block) = client
-                    .resolve_and_pack(session_id, &ctx, ev)
-                    .await
-                    .prompt_block
-                {
-                    blocks.insert(0, block);
+                if let Some(b) = backend.resolve_and_pack(sid, &ctx, ev).await.prompt_block {
+                    blocks.insert(0, b);
                 }
             }
             if blocks.is_empty() {
                 json!({})
             } else {
-                inject_json(host, "UserPromptSubmit", blocks.join("\n\n"))
+                inject_json(codex, "UserPromptSubmit", blocks.join("\n\n"))
             }
         }
         "PreToolUse" => {
-            let Some((tool_name, args)) = effective_tool_call(input) else {
-                return allow_json(host);
+            let Some((tool, family, text)) = tool_event_ctx(input) else {
+                return allow_json(codex);
             };
-            let (family, text) = extract_tool_text(args);
             let ev = ResolveEvent {
                 kind: EventKind::ToolCall,
                 text: Some(text),
-                tool_name: Some(tool_name.to_string()),
+                tool_name: Some(tool),
                 command_family: family,
                 ..ResolveEvent::default()
             };
-            let packed = client.resolve_and_pack(session_id, &ctx, ev).await;
-            if let Some(reason) = packed
-                .actions
-                .into_iter()
-                .map(|ContextAction::BlockTool { reason, .. }| reason)
-                .next()
+            let packed = backend.resolve_and_pack(sid, &ctx, ev).await;
+            if let Some(ContextAction::BlockTool { reason, .. }) = packed.actions.into_iter().next()
             {
                 let msg = format!("Blocked by Shiyi mandatory rule: {reason}");
-                return if host == HostKind::Codex {
+                return if codex {
                     json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": msg } })
                 } else {
                     json!({ "decision": "deny", "reason": msg })
                 };
             }
             if let Some(block) = packed.prompt_block {
-                if host == HostKind::Codex {
+                if codex {
                     return json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "allow", "additionalContext": block } });
                 }
-                client.queue_diagnostic(session_id, block);
+                backend.queue_diagnostic(sid, block);
             }
-            allow_json(host)
+            allow_json(codex)
         }
         "PostToolUse" => {
             let err_text = if !input.error.trim().is_empty() {
                 Some(input.error.clone())
-            } else if host == HostKind::Codex {
+            } else if codex {
                 extract_codex_tool_error(&input.codex_tool_response)
             } else {
                 None
@@ -366,27 +301,23 @@ async fn dispatch_event(
             let Some(err_text) = err_text else {
                 return json!({});
             };
-            let (tool_name, family) = effective_tool_call(input)
-                .map(|(n, a)| (Some(n.to_string()), extract_tool_text(a).0))
+            let (tool_name, command_family) = tool_event_ctx(input)
+                .map(|(n, f, _)| (Some(n), f))
                 .unwrap_or((None, None));
-            let err_snippet: String = err_text.chars().take(400).collect();
+            let snip: String = err_text.chars().take(400).collect();
             let ev = ResolveEvent {
                 kind: EventKind::ToolResult,
-                text: Some(err_snippet.clone()),
+                text: Some(snip.clone()),
                 tool_name,
-                command_family: family,
-                error_code: Some(err_snippet),
+                command_family,
+                error_code: Some(snip),
                 ..ResolveEvent::default()
             };
-            if let Some(block) = client
-                .resolve_and_pack(session_id, &ctx, ev)
-                .await
-                .prompt_block
-            {
-                if host == HostKind::Codex {
-                    return inject_json(host, "PostToolUse", block);
+            if let Some(b) = backend.resolve_and_pack(sid, &ctx, ev).await.prompt_block {
+                if codex {
+                    return inject_json(true, "PostToolUse", b);
                 }
-                client.queue_diagnostic(session_id, block);
+                backend.queue_diagnostic(sid, b);
             }
             json!({})
         }

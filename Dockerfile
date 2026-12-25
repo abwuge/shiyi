@@ -3,11 +3,12 @@ WORKDIR /src
 
 # Pre-compile third-party dependencies in a layer keyed only on Cargo manifests and lockfile.
 COPY Cargo.toml Cargo.lock ./
+COPY crates/shiyi-proto/Cargo.toml crates/shiyi-proto/Cargo.toml
 COPY crates/shiyi-core/Cargo.toml crates/shiyi-core/Cargo.toml
 COPY crates/shiyi/Cargo.toml crates/shiyi/Cargo.toml
 COPY crates/shiyid/Cargo.toml crates/shiyid/Cargo.toml
-RUN mkdir -p crates/shiyi-core/src crates/shiyi/src crates/shiyid/src \
-    && touch crates/shiyi-core/src/lib.rs crates/shiyi/src/lib.rs \
+RUN mkdir -p crates/shiyi-proto/src crates/shiyi-core/src crates/shiyi/src crates/shiyid/src \
+    && touch crates/shiyi-proto/src/lib.rs crates/shiyi-core/src/lib.rs crates/shiyi/src/lib.rs \
     && printf 'fn main() {}\n' | tee crates/shiyi/src/main.rs crates/shiyid/src/main.rs >/dev/null \
     && cargo build --release --locked --bin shiyid \
     && rm -rf target/release/shiyid* target/release/deps/libshiyi* target/release/deps/shiyi* target/release/.fingerprint/shiyi*

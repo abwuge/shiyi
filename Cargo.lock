@@ -1183,8 +1183,8 @@ dependencies = [
  "serde",
  "serde_json",
  "shiyi-core",
+ "shiyi-proto",
  "tempfile",
- "thiserror",
  "tokio",
  "url",
  "uuid",
@@ -1199,10 +1199,19 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shiyi-proto",
  "tempfile",
  "thiserror",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "shiyi-proto"
+version = "0.0.0-dev"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 
 use sha2::{Digest, Sha256};
 
-/// Returns the current UNIX timestamp in milliseconds.
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -11,20 +10,10 @@ pub fn now_ms() -> i64 {
 }
 
 pub fn sha256_hex(input: &str) -> String {
-    let digest = Sha256::digest(input.as_bytes());
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
-
-/// Estimates prompt tokens for mixed ASCII and CJK text.
-pub fn estimate_tokens(text: &str) -> usize {
-    let ascii = text.chars().filter(char::is_ascii).count();
-    let non_ascii = text.chars().count() - ascii;
-    ascii.div_ceil(4) + non_ascii.div_ceil(2)
+    Sha256::digest(input.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn is_cjk(ch: char) -> bool {
@@ -36,52 +25,43 @@ fn is_cjk(ch: char) -> bool {
 
 /// Extracts lowercase ASCII words and overlapping CJK bigrams for bilingual FTS5 recall.
 pub fn extract_search_tokens(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut ascii_buf = String::new();
-    let mut cjk_run: Vec<char> = Vec::new();
-
-    let flush_ascii = |buf: &mut String, out: &mut Vec<String>| {
-        if buf.len() >= 2 {
-            out.push(std::mem::take(buf));
+    let (mut out, mut ascii, mut cjk) = (Vec::new(), String::new(), Vec::new());
+    let flush = |a: &mut String, c: &mut Vec<char>, out: &mut Vec<String>| {
+        if a.len() >= 2 {
+            out.push(std::mem::take(a));
         } else {
-            buf.clear();
+            a.clear();
         }
-    };
-    let flush_cjk = |run: &mut Vec<char>, out: &mut Vec<String>| {
-        if run.len() == 1 {
-            out.push(run[0].to_string());
-        } else if run.len() > 1 {
-            for win in run.windows(2) {
-                let mut bg = String::with_capacity(8);
-                bg.push(win[0]);
-                bg.push(win[1]);
-                out.push(bg);
-            }
+        if c.len() == 1 {
+            out.push(c[0].to_string());
+        } else {
+            out.extend(c.windows(2).map(|w| w.iter().collect()));
         }
-        run.clear();
+        c.clear();
     };
-
     for ch in text.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-            flush_cjk(&mut cjk_run, &mut out);
-            ascii_buf.push(ch.to_ascii_lowercase());
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
+            if !cjk.is_empty() {
+                flush(&mut String::new(), &mut cjk, &mut out);
+            }
+            ascii.push(ch.to_ascii_lowercase());
         } else if is_cjk(ch) {
-            flush_ascii(&mut ascii_buf, &mut out);
-            cjk_run.push(ch);
+            if !ascii.is_empty() {
+                flush(&mut ascii, &mut Vec::new(), &mut out);
+            }
+            cjk.push(ch);
         } else {
-            flush_ascii(&mut ascii_buf, &mut out);
-            flush_cjk(&mut cjk_run, &mut out);
+            flush(&mut ascii, &mut cjk, &mut out);
         }
     }
-    flush_ascii(&mut ascii_buf, &mut out);
-    flush_cjk(&mut cjk_run, &mut out);
+    flush(&mut ascii, &mut cjk, &mut out);
     out
 }
 
 /// Builds indexed FTS5 text combining raw text and CJK bigrams.
 pub fn build_fts_text(title: &str, cue: &str, body: &str, keywords: &[String]) -> String {
     let mut combined = format!("{title} {title} {cue} {} {body}", keywords.join(" "));
-    let bigrams: BTreeSet<String> = extract_search_tokens(&combined)
+    let bigrams: BTreeSet<_> = extract_search_tokens(&combined)
         .into_iter()
         .filter(|t| t.chars().any(is_cjk))
         .collect();
@@ -95,7 +75,7 @@ pub fn build_fts_text(title: &str, cue: &str, body: &str, keywords: &[String]) -
 /// Builds a safe FTS5 MATCH expression using deduplicated ASCII terms and CJK bigrams.
 pub fn build_fts_query(raw: &str, max_terms: usize) -> Option<String> {
     let mut seen = BTreeSet::new();
-    let terms: Vec<String> = extract_search_tokens(raw)
+    let terms: Vec<_> = extract_search_tokens(raw)
         .into_iter()
         .filter(|t| seen.insert(t.clone()))
         .take(max_terms)
@@ -106,41 +86,23 @@ pub fn build_fts_query(raw: &str, max_terms: usize) -> Option<String> {
 
 /// Zero-dependency glob matcher supporting `*`, `?`, and `**`.
 pub fn glob_match(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
-    let t: Vec<char> = text.chars().collect();
+    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
     glob_rec(&p, &t)
 }
 
 fn glob_rec(p: &[char], t: &[char]) -> bool {
-    if p.is_empty() {
-        return t.is_empty();
-    }
-    if p.len() >= 2 && p[0] == '*' && p[1] == '*' {
-        let mut next = &p[2..];
-        if next.first() == Some(&'/') {
-            next = &next[1..];
+    match p {
+        [] => t.is_empty(),
+        ['*', '*', rest @ ..] => {
+            let next = rest.strip_prefix(&['/']).unwrap_or(rest);
+            (0..=t.len()).any(|i| glob_rec(next, &t[i..]))
         }
-        for i in 0..=t.len() {
-            if glob_rec(next, &t[i..]) {
-                return true;
-            }
+        ['*', rest @ ..] => {
+            let lim = t.iter().position(|&c| c == '/').unwrap_or(t.len());
+            (0..=lim).any(|i| glob_rec(rest, &t[i..]))
         }
-        return false;
-    }
-    match p[0] {
-        '*' => {
-            for i in 0..=t.len() {
-                if i > 0 && t[i - 1] == '/' {
-                    break;
-                }
-                if glob_rec(&p[1..], &t[i..]) {
-                    return true;
-                }
-            }
-            false
-        }
-        '?' => !t.is_empty() && t[0] != '/' && glob_rec(&p[1..], &t[1..]),
-        c => !t.is_empty() && t[0] == c && glob_rec(&p[1..], &t[1..]),
+        ['?', rest @ ..] => !t.is_empty() && t[0] != '/' && glob_rec(rest, &t[1..]),
+        [c, rest @ ..] => !t.is_empty() && t[0] == *c && glob_rec(rest, &t[1..]),
     }
 }
 
@@ -162,10 +124,9 @@ pub fn quantize_i8(vec: &[f32]) -> (f32, Vec<u8>) {
         return (1.0, vec![0u8; vec.len()]);
     }
     let scale = max_abs / 127.0;
-    let inv = 1.0 / scale;
     let bytes = vec
         .iter()
-        .map(|&v| (v * inv).round().clamp(-127.0, 127.0) as i8 as u8)
+        .map(|&v| (v / scale).round().clamp(-127.0, 127.0) as i8 as u8)
         .collect();
     (scale, bytes)
 }
@@ -175,16 +136,19 @@ pub fn cosine_i8(query: &[f32], scale: f32, stored: &[u8]) -> f32 {
     if query.len() != stored.len() || query.is_empty() {
         return 0.0;
     }
-    let (mut dot, mut q_norm, mut s_norm) = (0.0f32, 0.0f32, 0.0f32);
-    for (&q, &b) in query.iter().zip(stored) {
-        let s = (b as i8) as f32 * scale;
-        (dot, q_norm, s_norm) = (dot + q * s, q_norm + q * q, s_norm + s * s);
-    }
-    let denom = q_norm.sqrt() * s_norm.sqrt();
-    if denom <= f32::EPSILON {
-        0.0
-    } else {
+    let (dot, qn, sn) =
+        query
+            .iter()
+            .zip(stored)
+            .fold((0.0f32, 0.0f32, 0.0f32), |(d, qn, sn), (&q, &b)| {
+                let s = (b as i8) as f32 * scale;
+                (d + q * s, qn + q * q, sn + s * s)
+            });
+    let denom = qn.sqrt() * sn.sqrt();
+    if denom > f32::EPSILON {
         (dot / denom).clamp(-1.0, 1.0)
+    } else {
+        0.0
     }
 }
 
@@ -193,94 +157,17 @@ pub fn cosine_i8_pair(a: &[u8], b: &[u8]) -> f32 {
     if a.len() != b.len() || a.is_empty() {
         return 0.0;
     }
-    let (mut dot, mut na, mut nb) = (0i64, 0i64, 0i64);
-    for (&x, &y) in a.iter().zip(b) {
-        let (xi, yi) = (i64::from(x as i8), i64::from(y as i8));
-        (dot, na, nb) = (dot + xi * yi, na + xi * xi, nb + yi * yi);
-    }
+    let (dot, na, nb) = a
+        .iter()
+        .zip(b)
+        .fold((0i64, 0i64, 0i64), |(d, na, nb), (&x, &y)| {
+            let (xi, yi) = (i64::from(x as i8), i64::from(y as i8));
+            (d + xi * yi, na + xi * xi, nb + yi * yi)
+        });
     let d = ((na as f64).sqrt() * (nb as f64).sqrt()) as f32;
     if d > f32::EPSILON {
         (dot as f32 / d).clamp(-1.0, 1.0)
     } else {
         0.0
     }
-}
-
-/// Scrubs common credentials and PEM private keys before crossing any trust boundary.
-pub fn redact_secrets(input: &str) -> String {
-    let mut text = redact_pem_blocks(input);
-    for (prefix, label, min_len, keep_prefix) in [
-        ("sk-proj-", "OPENAI_KEY", 16, false),
-        ("sk-ant-", "API_KEY", 16, false),
-        ("sk-", "API_KEY", 16, false),
-        ("ghp_", "GITHUB_TOKEN", 16, false),
-        ("gho_", "GITHUB_TOKEN", 16, false),
-        ("github_pat_", "GITHUB_TOKEN", 16, false),
-        ("AKIA", "AWS_KEY", 16, false),
-        ("cfat_", "CLOUDFLARE_TOKEN", 16, false),
-        ("shiyi_", "SHIYI_TOKEN", 16, false),
-        ("AIza", "GOOGLE_API_KEY", 24, false),
-        ("AQ.", "GOOGLE_API_KEY", 24, false),
-        ("Bearer ", "BEARER", 16, true),
-    ] {
-        text = redact_prefixed_token(&text, prefix, label, min_len, keep_prefix);
-    }
-    text
-}
-
-fn redact_pem_blocks(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(start) = rest.find("-----BEGIN ") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start..];
-        if let Some(end_marker) = after.find("-----END ")
-            && let Some(end_nl) = after[end_marker..].find("-----")
-            && let Some(final_dash) = after[end_marker + end_nl + 5..].find("-----")
-        {
-            let tail_start = end_marker + end_nl + 5;
-            out.push_str("[REDACTED:PRIVATE_KEY]");
-            rest = &after[tail_start + final_dash + 5..];
-            continue;
-        }
-        out.push_str("-----BEGIN ");
-        rest = &rest[start + 11..];
-    }
-    out.push_str(rest);
-    out
-}
-
-fn is_token_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
-}
-
-fn redact_prefixed_token(
-    input: &str,
-    prefix: &str,
-    label: &str,
-    min_len: usize,
-    keep_prefix: bool,
-) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(idx) = rest.find(prefix) {
-        let scan_start = if keep_prefix { idx + prefix.len() } else { idx };
-        out.push_str(&rest[..scan_start]);
-        let cand = &rest[scan_start..];
-        let len = cand
-            .bytes()
-            .take_while(|&b| is_token_byte(b) || (keep_prefix && matches!(b, b'=' | b'+' | b'/')))
-            .count();
-        if len >= min_len {
-            out.push_str(&format!("[REDACTED:{label}]"));
-            rest = &cand[len..];
-        } else if keep_prefix {
-            rest = cand;
-        } else {
-            out.push_str(prefix);
-            rest = &cand[prefix.len()..];
-        }
-    }
-    out.push_str(rest);
-    out
 }

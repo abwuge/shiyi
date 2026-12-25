@@ -1,5 +1,5 @@
 {
-  "description": "Shiyi (拾遗) proactive memory hooks for OpenAI Codex",
+  "description": "Shiyi proactive memory hooks for OpenAI Codex",
   "hooks": {
     "SessionStart": [
       {

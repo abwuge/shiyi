@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use shiyi::{config::ClientConfigOverrides, hook::run_hook, mcp_stdio::serve_stdio};
-use shiyi_core::ORGANIZE_SKILL;
+use shiyi_proto::{ORGANIZE_SKILL, VERSION};
 
 const MODE_TAG: &str = if cfg!(feature = "local") {
     "local"
@@ -12,7 +12,7 @@ const MODE_TAG: &str = if cfg!(feature = "local") {
 };
 
 #[derive(Parser)]
-#[command(name = "shiyi", about = "Shiyi (拾遗) agent memory client")]
+#[command(name = "shiyi", about = "Shiyi agent memory client")]
 struct Cli {
     #[cfg(not(feature = "local"))]
     #[arg(long)]
@@ -35,8 +35,6 @@ enum Cmd {
     Hook {
         #[arg(long, default_value = "antigravity")]
         host: String,
-        #[arg(long, default_value_t = false)]
-        codex: bool,
         event: Option<String>,
     },
     /// Run a stdio MCP server backed by Shiyi
@@ -47,8 +45,7 @@ enum Cmd {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let ver: &'static str =
-        Box::leak(format!("{} ({MODE_TAG})", shiyi_core::VERSION).into_boxed_str());
+    let ver: &'static str = Box::leak(format!("{VERSION} ({MODE_TAG})").into_boxed_str());
     let matches = Cli::command().version(ver).get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     let overrides = ClientConfigOverrides {
@@ -59,12 +56,10 @@ async fn main() {
         #[cfg(feature = "local")]
         db_path: cli.db,
         namespace: cli.namespace,
-        #[cfg(not(feature = "local"))]
-        timeout_ms: None,
     };
     match cli.cmd {
         Cmd::Skill => print!("{ORGANIZE_SKILL}"),
-        Cmd::Hook { host, codex, event } => run_hook(&host, codex, event, &overrides).await,
+        Cmd::Hook { host, event } => run_hook(&host, event, &overrides).await,
         Cmd::Mcp => {
             if let Err(e) = serve_stdio(overrides).await {
                 eprintln!("shiyi mcp error: {e}");

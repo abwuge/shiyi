@@ -1,8 +1,6 @@
 #![cfg(feature = "local")]
 
-use std::sync::Arc;
-
-use shiyi::client::ShiyiClient;
+use shiyi::{backend::Backend, config::ResolvedClientConfig};
 use shiyi_core::{
     ActorRole, BatchProposalRequest, ClaimDraft, ClaimKind, Conditions, DirectiveLevel, EventKind,
     MemoryEngine, ProposalInput, ProposalOp, ResolveContext, ResolveEvent, Scope, SourceKind,
@@ -12,8 +10,9 @@ use tempfile::tempdir;
 #[tokio::test]
 async fn client_ledger_deduplicates_sessions_and_enforces_token_budget() {
     let dir = tempdir().unwrap();
-    let engine = Arc::new(MemoryEngine::open(dir.path().join("shiyi.db")).unwrap());
-    let batch = engine
+    let db_path = dir.path().join("shiyi.db");
+    let batch = MemoryEngine::open(&db_path)
+        .unwrap()
         .submit_batch(&BatchProposalRequest {
             namespace: "default".into(),
             actor_role: ActorRole::User,
@@ -35,21 +34,26 @@ async fn client_ledger_deduplicates_sessions_and_enforces_token_budget() {
                             ..Conditions::default()
                         },
                         priority: 5,
-                        valid_from_ms: None,
                         valid_until_ms: None,
                     },
                 },
                 reason: "standing rule".into(),
-                evidences: vec![],
-                expires_at_ms: None,
             }],
         })
         .unwrap();
     let claim_id = batch.outcomes[0].claim_id.clone().unwrap();
-    let client = ShiyiClient::local(engine, None, dir.path().join("state"));
+    let cfg = ResolvedClientConfig {
+        db_path,
+        data_dir: dir.path().to_path_buf(),
+        namespace: "default".into(),
+        embedding: None,
+        invocation_log_retention_days: 0,
+        state_dir: dir.path().join("state"),
+    };
+    let backend = Backend::open(&cfg, cfg.state_dir.clone(), false).unwrap();
 
     let ctx = ResolveContext::default();
-    let first = client
+    let first = backend
         .resolve_and_pack(
             "sess-1",
             &ctx,
@@ -69,8 +73,7 @@ async fn client_ledger_deduplicates_sessions_and_enforces_token_budget() {
             .contains("English codebase")
     );
 
-    // Second boot in same session is deduplicated.
-    let second = client
+    let second = backend
         .resolve_and_pack(
             "sess-1",
             &ctx,
@@ -83,12 +86,11 @@ async fn client_ledger_deduplicates_sessions_and_enforces_token_budget() {
         .await;
     assert!(second.delivered_ids.is_empty());
 
-    // Tiny prompt budget in new session truncates non-mandatory item.
     let tight_ctx = ResolveContext {
         total_token_budget: Some(2),
         ..ResolveContext::default()
     };
-    let tight = client
+    let tight = backend
         .resolve_and_pack(
             "sess-2",
             &tight_ctx,

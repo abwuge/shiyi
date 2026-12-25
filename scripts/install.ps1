@@ -417,7 +417,7 @@ try {
             Write-Warning "Skipped $hooksPath because it already exists without Shiyi hooks (pass -Force to overwrite)."
         } else {
             $codexHooks = [ordered]@{
-                description = 'Shiyi (拾遗) proactive memory hooks for OpenAI Codex'
+                description = 'Shiyi proactive memory hooks for OpenAI Codex'
                 hooks       = [ordered]@{
                     SessionStart     = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook --host codex SessionStart"; timeout = 5 }) })
                     UserPromptSubmit = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook --host codex UserPromptSubmit"; timeout = 5 }) })

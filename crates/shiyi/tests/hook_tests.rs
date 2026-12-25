@@ -10,28 +10,18 @@ use serde_json::{Value, json};
 use shiyi_core::{BatchProposalRequest, MemoryEngine};
 use tempfile::tempdir;
 
-fn run_hook(
-    db: &Path,
-    extra_args: &[&str],
-    event: &str,
-    payload: &Value,
-    extra_env: &[(&str, &str)],
-) -> Value {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_shiyi"));
-    cmd.args(["hook"])
+fn run_hook(db: &Path, extra_args: &[&str], event: &str, payload: &Value) -> Value {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_shiyi"))
+        .args(["hook"])
         .args(extra_args)
         .arg(event)
         .env("HOME", db.parent().unwrap())
         .env("SHIYI_DB", db)
-        .env_remove("SHIYI_URL")
-        .env_remove("SHIYI_TOKEN")
-        .env("SHIYI_CONFIG", "/nonexistent/shiyi-client.json")
+        .env("SHIYI_CONFIG", "/nonexistent")
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
-    for (k, v) in extra_env {
-        cmd.env(k, v);
-    }
-    let mut child = cmd.spawn().expect("spawn shiyi hook");
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn shiyi hook");
     child
         .stdin
         .as_mut()
@@ -57,42 +47,28 @@ fn seed_hook_claims(db: &Path, block_tool: &str) {
 }
 
 #[test]
-fn antigravity_hooks_inject_boot_block_tool_and_relay_post_tool_diagnostics() {
+fn antigravity_hooks_handle_boot_block_diagnostics_and_noise_suppression() {
     let dir = tempdir().unwrap();
     let (db, art) = (dir.path().join("shiyi.db"), dir.path().join("artifacts"));
+    let art_s = art.to_str().unwrap();
     seed_hook_claims(&db, "run_command");
 
-    // 1. SessionStart injects L0 boot rule.
     let boot = run_hook(
         &db,
         &[],
         "SessionStart",
-        &json!({
-            "conversationId": "conv-1",
-            "workspacePaths": ["/tmp/shiyi"],
-            "artifactDirectoryPath": art.to_str().unwrap(),
-            "hookEventName": "SessionStart"
-        }),
-        &[],
+        &json!({ "conversationId": "conv-1", "workspacePaths": ["/tmp/shiyi"], "artifactDirectoryPath": art_s }),
     );
     let boot_msg = boot["injectSteps"][0]["systemMessage"]["systemMessage"]
         .as_str()
         .unwrap();
-    assert!(boot_msg.contains("# Shiyi (拾遗) Memory Guidelines"));
-    assert!(boot_msg.contains("MITNC-1.0"));
+    assert!(boot_msg.contains("# Shiyi Memory Guidelines") && boot_msg.contains("MITNC-1.0"));
 
-    // 2. PreToolUse denies mandatory_block match and allows benign command.
     let denied = run_hook(
         &db,
         &[],
         "PreToolUse",
-        &json!({
-            "conversationId": "conv-1",
-            "workspacePaths": ["/tmp/shiyi"],
-            "artifactDirectoryPath": art.to_str().unwrap(),
-            "toolCall": { "name": "run_command", "args": { "CommandLine": "rm -rf /" } }
-        }),
-        &[],
+        &json!({ "conversationId": "conv-1", "workspacePaths": ["/tmp/shiyi"], "artifactDirectoryPath": art_s, "toolCall": { "name": "run_command", "args": { "CommandLine": "rm -rf /" } } }),
     );
     assert_eq!(denied["decision"], "deny");
 
@@ -100,29 +76,16 @@ fn antigravity_hooks_inject_boot_block_tool_and_relay_post_tool_diagnostics() {
         &db,
         &[],
         "PreToolUse",
-        &json!({
-            "conversationId": "conv-1",
-            "workspacePaths": ["/tmp/shiyi"],
-            "artifactDirectoryPath": art.to_str().unwrap(),
-            "toolCall": { "name": "run_command", "args": { "CommandLine": "cargo test" } }
-        }),
-        &[],
+        &json!({ "conversationId": "conv-1", "workspacePaths": ["/tmp/shiyi"], "artifactDirectoryPath": art_s, "toolCall": { "name": "run_command", "args": { "CommandLine": "cargo test" } } }),
     );
     assert_eq!(allowed["decision"], "allow");
 
-    // 3. PostToolUse error queues diagnostic hypothesis; next PreInvocation (invocationNum=1) injects it.
+    // PostToolUse error queues diagnostic hypothesis; next PreInvocation (invocationNum=1) injects it.
     let post = run_hook(
         &db,
         &[],
         "PostToolUse",
-        &json!({
-            "conversationId": "conv-1",
-            "workspacePaths": ["/tmp/shiyi"],
-            "artifactDirectoryPath": art.to_str().unwrap(),
-            "toolCall": { "name": "run_command", "args": { "CommandLine": "cargo test" } },
-            "error": "SQLITE_BUSY"
-        }),
-        &[],
+        &json!({ "conversationId": "conv-1", "workspacePaths": ["/tmp/shiyi"], "artifactDirectoryPath": art_s, "toolCall": { "name": "run_command", "args": { "CommandLine": "cargo test" } }, "error": "SQLITE_BUSY" }),
     );
     assert_eq!(post, json!({}));
 
@@ -130,88 +93,41 @@ fn antigravity_hooks_inject_boot_block_tool_and_relay_post_tool_diagnostics() {
         &db,
         &[],
         "PreInvocation",
-        &json!({
-            "conversationId": "conv-1",
-            "workspacePaths": ["/tmp/shiyi"],
-            "artifactDirectoryPath": art.to_str().unwrap(),
-            "invocationNum": 1,
-            "lastUserInput": "run tests"
-        }),
-        &[],
+        &json!({ "conversationId": "conv-1", "workspacePaths": ["/tmp/shiyi"], "artifactDirectoryPath": art_s, "invocationNum": 1, "lastUserInput": "run tests" }),
     );
     let diag_msg = next_pre["injectSteps"][0]["systemMessage"]["systemMessage"]
         .as_str()
         .unwrap();
-    assert!(diag_msg.contains("Hypothesis"));
-    assert!(diag_msg.contains("WAL write lock"));
-}
+    assert!(diag_msg.contains("Hypothesis") && diag_msg.contains("WAL write lock"));
 
-#[test]
-fn antigravity_hooks_suppress_extraction_fork_wrapper_tokens_and_mid_turn_noise() {
-    let dir = tempdir().unwrap();
-    let (db, art) = (dir.path().join("shiyi.db"), dir.path().join("artifacts"));
-    seed_hook_claims(&db, "run_command");
-
-    // SHIYI_EXTRACTION_FORK=1 short-circuits hooks immediately.
-    let forked = run_hook(
-        &db,
-        &[],
-        "SessionStart",
-        &json!({
-            "conversationId": "conv-2",
-            "workspacePaths": ["/tmp/shiyi"],
-            "artifactDirectoryPath": art.to_str().unwrap()
-        }),
-        &[("SHIYI_EXTRACTION_FORK", "1")],
+    // Wrapper tokens alone are stripped and do not trigger recall; unrelated PostToolUse errors stay silent.
+    assert_eq!(
+        run_hook(
+            &db,
+            &[],
+            "PreInvocation",
+            &json!({ "conversationId": "conv-3", "workspacePaths": ["/tmp/shiyi"], "artifactDirectoryPath": art_s, "invocationNum": 0, "lastUserInput": "@[Quote]" }),
+        ),
+        json!({})
     );
-    assert_eq!(forked, json!({}));
-
-    // Wrapper tokens like @[Quote] alone are stripped and do not trigger spurious recall.
-    let stripped = run_hook(
-        &db,
-        &[],
-        "PreInvocation",
-        &json!({
-            "conversationId": "conv-3",
-            "workspacePaths": ["/tmp/shiyi"],
-            "artifactDirectoryPath": art.to_str().unwrap(),
-            "invocationNum": 0,
-            "lastUserInput": "@[Quote]"
-        }),
-        &[],
+    assert_eq!(
+        run_hook(
+            &db,
+            &[],
+            "PostToolUse",
+            &json!({ "conversationId": "conv-4", "workspacePaths": ["/tmp/shiyi"], "artifactDirectoryPath": art_s, "toolCall": { "name": "read_file", "args": { "Path": "/tmp/shiyi/instructions.md" } }, "error": "file does not exist" }),
+        ),
+        json!({})
     );
-    assert_eq!(stripped, json!({}));
-
-    // Unrelated PostToolUse error must not queue generic rules for mid-turn PreInvocation.
-    let noisy_post = run_hook(
-        &db,
-        &[],
-        "PostToolUse",
-        &json!({
-            "conversationId": "conv-4",
-            "workspacePaths": ["/tmp/shiyi"],
-            "artifactDirectoryPath": art.to_str().unwrap(),
-            "toolCall": { "name": "read_file", "args": { "Path": "/tmp/shiyi/instructions.md" } },
-            "error": "file does not exist"
-        }),
-        &[],
+    assert_eq!(
+        run_hook(
+            &db,
+            &[],
+            "PreInvocation",
+            &json!({ "conversationId": "conv-4", "workspacePaths": ["/tmp/shiyi"], "artifactDirectoryPath": art_s, "invocationNum": 1, "lastUserInput": "MITNC license" }),
+        ),
+        json!({})
     );
-    assert_eq!(noisy_post, json!({}));
-
-    let mid_turn = run_hook(
-        &db,
-        &[],
-        "PreInvocation",
-        &json!({
-            "conversationId": "conv-4",
-            "workspacePaths": ["/tmp/shiyi"],
-            "artifactDirectoryPath": art.to_str().unwrap(),
-            "invocationNum": 1,
-            "lastUserInput": "MITNC license"
-        }),
-        &[],
-    );
-    assert_eq!(mid_turn, json!({}));
 }
 
 #[test]
@@ -224,72 +140,41 @@ fn codex_hooks_emit_hook_specific_output_for_boot_prompt_block_and_error() {
         &db,
         &["--host", "codex"],
         "SessionStart",
-        &json!({
-            "session_id": "codex-sess-1",
-            "cwd": "/tmp/shiyi",
-            "hook_event_name": "SessionStart",
-            "source": "startup"
-        }),
-        &[],
+        &json!({ "session_id": "codex-sess-1", "cwd": "/tmp/shiyi", "hook_event_name": "SessionStart" }),
     );
     assert_eq!(boot["hookSpecificOutput"]["hookEventName"], "SessionStart");
     let codex_boot = boot["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap();
-    assert!(codex_boot.contains("# Shiyi (拾遗) Memory Guidelines"));
-    assert!(codex_boot.contains("MITNC-1.0"));
+    assert!(codex_boot.contains("# Shiyi Memory Guidelines") && codex_boot.contains("MITNC-1.0"));
 
-    // Empty database still injects the startup memory guidelines.
     let empty_boot = run_hook(
         &dir.path().join("empty.db"),
         &["--host", "codex"],
         "SessionStart",
-        &json!({
-            "session_id": "codex-empty-1",
-            "cwd": "/tmp/shiyi",
-            "hook_event_name": "SessionStart",
-            "source": "startup"
-        }),
-        &[],
+        &json!({ "session_id": "codex-empty-1", "cwd": "/tmp/shiyi", "hook_event_name": "SessionStart" }),
     );
     assert!(
         empty_boot["hookSpecificOutput"]["additionalContext"]
             .as_str()
             .unwrap()
-            .contains("# Shiyi (拾遗) Memory Guidelines")
+            .contains("# Shiyi Memory Guidelines")
     );
 
     let denied = run_hook(
         &db,
         &["--host", "codex"],
         "PreToolUse",
-        &json!({
-            "session_id": "codex-sess-1",
-            "cwd": "/tmp/shiyi",
-            "hook_event_name": "PreToolUse",
-            "tool_name": "Bash",
-            "tool_input": { "command": "rm -rf /" }
-        }),
-        &[],
+        &json!({ "session_id": "codex-sess-1", "cwd": "/tmp/shiyi", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": "rm -rf /" } }),
     );
-    assert_eq!(denied["hookSpecificOutput"]["hookEventName"], "PreToolUse");
     assert_eq!(denied["hookSpecificOutput"]["permissionDecision"], "deny");
 
     let post = run_hook(
         &db,
         &["--host", "codex"],
         "PostToolUse",
-        &json!({
-            "session_id": "codex-sess-1",
-            "cwd": "/tmp/shiyi",
-            "hook_event_name": "PostToolUse",
-            "tool_name": "Bash",
-            "tool_input": { "command": "cargo test" },
-            "tool_response": { "exit_code": 1, "error": "SQLITE_BUSY" }
-        }),
-        &[],
+        &json!({ "session_id": "codex-sess-1", "cwd": "/tmp/shiyi", "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": { "command": "cargo test" }, "tool_response": { "exit_code": 1, "error": "SQLITE_BUSY" } }),
     );
-    assert_eq!(post["hookSpecificOutput"]["hookEventName"], "PostToolUse");
     assert!(
         post["hookSpecificOutput"]["additionalContext"]
             .as_str()

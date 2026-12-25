@@ -6,7 +6,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, Request, State},
-    http::{HeaderValue, StatusCode},
+    http::{HeaderName, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -14,9 +14,10 @@ use axum::{
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use shiyi_core::{
-    MemoryEngine,
-    embed::{EmbeddingConfig, OpenAiEmbedder},
+    MemoryEngine, VERSION, VERSION_HEADER,
+    embed::EmbeddingConfig,
     mcp::handle_mcp_request,
+    runtime::{open_runtime, spawn_backfill},
     telemetry::InvocationLogger,
 };
 
@@ -26,7 +27,7 @@ use crate::{
 };
 
 #[derive(Parser)]
-#[command(name = "shiyid", version = shiyi_core::VERSION, about = "Centralized Shiyi (拾遗) memory server")]
+#[command(name = "shiyid", version = VERSION, about = "Centralized Shiyi memory server")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -102,48 +103,29 @@ async fn serve(a: ServeArgs) {
         std::process::exit(2);
     }
     std::fs::create_dir_all(&a.data_dir).expect("create data_dir");
-    let mut engine = MemoryEngine::open(a.data_dir.join("shiyi.db")).expect("open db");
-    let invocations = (a.invocation_log_retention_days > 0).then(|| {
-        Arc::new(
-            InvocationLogger::open(
-                a.data_dir.join("invocations.db"),
-                a.invocation_log_retention_days,
-            )
-            .expect("open invocations db"),
-        )
-    });
-    let active_embed_model = match (
+    let embedding = match (
         non_empty(a.embedding_url),
         non_empty(a.embedding_api_key),
         non_empty(a.embedding_model),
     ) {
-        (Some(url), Some(api_key), Some(model)) => {
-            let cfg = EmbeddingConfig {
-                url,
-                api_key,
-                model,
-                dimensions: a.embedding_dimensions.filter(|&d| d > 0),
-                timeout_ms: a.embedding_timeout_ms.max(100),
-            };
-            let key = cfg.model_key();
-            let emb =
-                OpenAiEmbedder::new(cfg, tokio::runtime::Handle::current()).expect("init embedder");
-            engine = engine.with_embedder(Arc::new(emb));
-            Some(key)
-        }
+        (Some(url), Some(api_key), Some(model)) => Some(EmbeddingConfig {
+            url,
+            api_key,
+            model,
+            dimensions: a.embedding_dimensions.filter(|&d| d > 0),
+            timeout_ms: a.embedding_timeout_ms.max(100),
+        }),
         _ => None,
     };
-    let engine = Arc::new(engine);
-    if let Some(m) = active_embed_model.clone() {
-        let eng = engine.clone();
-        tokio::spawn(async move {
-            match tokio::task::spawn_blocking(move || eng.backfill_embeddings(25)).await {
-                Ok(Ok(n)) => eprintln!("embedding backfill indexed {n} claims (model={m})"),
-                Ok(Err(e)) => eprintln!("embedding backfill failed (model={m}): {e}"),
-                Err(e) => eprintln!("embedding backfill task error: {e}"),
-            }
-        });
-    }
+    let rt = open_runtime(
+        &a.data_dir.join("shiyi.db"),
+        &a.data_dir,
+        embedding,
+        a.invocation_log_retention_days,
+        true,
+        "",
+    )
+    .expect("open shiyid runtime");
     let oauth = match (non_empty(a.public_base_url), non_empty(a.oauth_password)) {
         (Some(base), Some(pass)) => Some(Arc::new(
             OAuth::open(&base, Arc::from(pass), a.data_dir.join("oauth-state.json"))
@@ -151,13 +133,14 @@ async fn serve(a: ServeArgs) {
         )),
         _ => None,
     };
-    let (oauth_enabled, inv_on) = (oauth.is_some(), invocations.is_some());
+    let (oauth_enabled, inv_on) = (oauth.is_some(), rt.invocations.is_some());
+    let embed_label = rt.embedding_model.clone();
     let state = Arc::new(AppState {
-        engine,
-        invocations,
+        engine: rt.engine,
+        invocations: rt.invocations,
         auth: Arc::new(AuthGuard::new(a.api_token, oauth.clone())),
         oauth_enabled,
-        embedding_model: active_embed_model.clone(),
+        embedding_model: rt.embedding_model,
     });
     let protected = Router::new()
         .route(
@@ -180,7 +163,7 @@ async fn serve(a: ServeArgs) {
     eprintln!(
         "shiyid listening on {} (oauth={oauth_enabled}, embedding={}, invocation_log={inv_on})",
         a.listen,
-        active_embed_model.as_deref().unwrap_or("disabled")
+        embed_label.as_deref().unwrap_or("disabled")
     );
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
@@ -192,8 +175,9 @@ async fn serve(a: ServeArgs) {
 
 async fn add_version_header(req: Request, next: Next) -> Response {
     let mut resp = next.run(req).await;
-    if let Ok(v) = HeaderValue::from_str(shiyi_core::VERSION) {
-        resp.headers_mut().insert("x-shiyi-version", v);
+    if let Ok(v) = HeaderValue::from_str(VERSION) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static(VERSION_HEADER), v);
     }
     resp
 }
@@ -210,7 +194,7 @@ async fn require_auth(State(s): State<Arc<AppState>>, mut req: Request, next: Ne
 
 async fn healthz(State(s): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({
-        "status": "ok", "service": "shiyid", "version": shiyi_core::VERSION, "protocol_version": 1,
+        "status": "ok", "service": "shiyid", "version": VERSION, "protocol_version": 1,
         "oauth_enabled": s.oauth_enabled, "embedding_model": s.embedding_model,
         "invocation_logging": s.invocations.is_some()
     }))
@@ -228,10 +212,7 @@ async fn mcp_post(
             .and_then(Value::as_str)
             == Some("memory_maintain")
     {
-        let eng = s.engine.clone();
-        tokio::spawn(async move {
-            let _ = tokio::task::spawn_blocking(move || eng.backfill_embeddings(25)).await;
-        });
+        spawn_backfill(s.engine.clone(), None, "");
     }
     let (eng, inv, oauth, cid) = (
         s.engine.clone(),

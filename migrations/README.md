@@ -1,4 +1,4 @@
-# Shiyi (拾遗) Compatibility Migrations
+# Shiyi Compatibility Migrations
 
 Shiyi keeps its core binaries (`shiyi`, `shiyid`) and installers (`scripts/install.sh`, `scripts/install.ps1`) free of backward-compatibility branches. All breaking upgrade transitions live in this directory.
 

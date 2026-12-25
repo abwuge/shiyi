@@ -1,6 +1,6 @@
-# Shiyi (拾遗) Memory Guidelines
+# Shiyi Memory Guidelines
 
-Long-term memory is managed by Shiyi via lifecycle hooks (session start, prompt submission, `PreToolUse`, `PostToolUse`, `Stop`) and MCP tools. Resolve conflicts by provenance (`user_explicit` > `authorized_maintainer` > `autonomous_extract` > `untrusted_repo`) and latest active revision (`rev`).
+Long-term memory is managed by Shiyi via lifecycle hooks (session start, prompt submission, `PreToolUse`, `PostToolUse`) and MCP tools. Resolve conflicts by provenance (`user_explicit` > `authorized_maintainer` > `autonomous_extract` > `untrusted_repo`) and latest active revision (`rev`).
 
 - **L0/L1/L2 recall**: Hooks automatically inject compact L0 boot rules and L1 contextual cues with each claim's `key` (and block `PreToolUse` on matching `user_explicit` `mandatory_block` rules). When a topic needs full detail or linked claims, call `memory_get(id_or_key)` or `memory_search(query, key_prefix, project)` instead of guessing.
 - **Record durable updates (`memory_propose`)**: Store only information that changes future decisions, written in English (except quoted proper names). Use short schemeless keys (1–2 segments, e.g. `engineering/simplicity`, `ops/amd-2-shiyi`) and express project scope via `scope.project`, type via `kind`, and triggers via `conditions`.

@@ -1,15 +1,16 @@
-//! Deterministic health diagnostics and built-in consolidation skill for Shiyi (拾遗).
+//! Deterministic health diagnostics and built-in consolidation skill for Shiyi.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{
-    Claim, ClaimKind, ClaimStatus, DEFAULT_L0_TOKEN_BUDGET, DEFAULT_NAMESPACE, MemoryEngine,
-    Result,
-    retrieve::{CLAIM_SELECT_COLS, query_claims},
-    text::{cosine_i8_pair, estimate_tokens, now_ms},
-};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
+
+use crate::{
+    Claim, ClaimKind, ClaimStatus, DEFAULT_L0_TOKEN_BUDGET, DEFAULT_NAMESPACE, MemoryEngine,
+    Result, estimate_tokens,
+    retrieve::{CLAIM_SELECT_COLS, query_claims},
+    text::{cosine_i8_pair, now_ms},
+};
 
 pub use crate::ORGANIZE_SKILL;
 
@@ -74,7 +75,7 @@ pub struct AuditReport {
     pub relative_date_claims: Vec<AuditFinding>,
 }
 
-fn item(c: &Claim, tok: Option<usize>, detail: Option<String>) -> AuditFinding {
+fn finding(c: &Claim, tok: Option<usize>, detail: Option<String>) -> AuditFinding {
     AuditFinding {
         id: c.id.clone(),
         key: c.key.clone(),
@@ -94,13 +95,14 @@ pub fn audit_memory(engine: &MemoryEngine, opts: &AuditOptions) -> Result<AuditR
     let cap = opts.max_findings.unwrap_or(25).clamp(1, 100);
     let bloated_lim = opts.bloated_tokens.unwrap_or(800);
     let sim_thresh = opts.similarity_threshold.unwrap_or(0.85);
-    let prefix_like = opts
+    let prefix = opts
         .key_prefix
         .as_deref()
         .filter(|s| !s.is_empty())
         .map(|p| format!("{p}%"));
-    let stale_days = opts.stale_episode_days.unwrap_or(14).max(1) as i64;
-    let stale_cutoff = now.saturating_sub(stale_days * 86_400_000);
+    let stale_cutoff =
+        now.saturating_sub(opts.stale_episode_days.unwrap_or(14).max(1) as i64 * 86_400_000);
+    let note = |c: &Claim, msg: String| finding(c, None, Some(msg));
 
     engine.with_reader(|conn| {
         let sql = format!(
@@ -109,32 +111,26 @@ pub fn audit_memory(engine: &MemoryEngine, opts: &AuditOptions) -> Result<AuditR
                AND (?2 IS NULL OR scope_project = ?2) AND (?3 IS NULL OR key LIKE ?3)
              ORDER BY updated_at_ms DESC"
         );
-        let claims = query_claims(conn, &sql, params![ns, opts.project, prefix_like])?;
-        let edge_sql = "SELECT src_id, dst_id FROM claim_edges WHERE relation IN ('duplicate_of','supersedes')";
+        let claims = query_claims(conn, &sql, params![ns, opts.project, prefix])?;
         let linked: BTreeSet<_> = conn
-            .prepare_cached(edge_sql)?
+            .prepare_cached("SELECT src_id, dst_id FROM claim_edges WHERE relation IN ('duplicate_of','supersedes')")?
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
             .map(|(a, b)| if a <= b { (a, b) } else { (b, a) })
             .collect();
-        let vec_sql = "SELECT e.claim_id, e.vec_i8 FROM claim_embeddings e
-                       JOIN claims c ON c.id = e.claim_id WHERE c.namespace = ?1 AND c.status = 'active'";
         let vecs: BTreeMap<String, Vec<u8>> = conn
-            .prepare_cached(vec_sql)?
+            .prepare_cached("SELECT e.claim_id, e.vec_i8 FROM claim_embeddings e JOIN claims c ON c.id = e.claim_id WHERE c.namespace = ?1 AND c.status = 'active'")?
             .query_map(params![ns], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
 
         let (mut archived, mut boot_tokens, mut indexed) = (0, 0, 0);
         let (mut active, mut boot, mut malformed, mut weak) = (vec![], vec![], vec![], vec![]);
         let (mut bloated, mut stale, mut conflicted, mut rel) = (vec![], vec![], vec![], vec![]);
-
         for c in &claims {
             match c.status {
                 ClaimStatus::Archived => archived += 1,
-                ClaimStatus::Conflicted => {
-                    conflicted.push(item(c, Some(estimate_tokens(&c.body)), None));
-                }
+                ClaimStatus::Conflicted => conflicted.push(finding(c, Some(estimate_tokens(&c.body)), None)),
                 ClaimStatus::Active => active.push(c),
                 _ => {}
             }
@@ -144,28 +140,38 @@ pub fn audit_memory(engine: &MemoryEngine, opts: &AuditOptions) -> Result<AuditR
             if c.conditions.always_boot {
                 let tok = estimate_tokens(&c.title) + estimate_tokens(&c.cue) + 8;
                 boot_tokens += tok;
-                boot.push(item(c, Some(tok), None));
+                boot.push(finding(c, Some(tok), None));
             }
-            if let Some(why) = malformed_key_reason(&c.key) {
-                malformed.push(item(c, None, Some(why.into())));
+            if c.key.contains("://") {
+                malformed.push(note(c, "key uses legacy URI scheme; replace with short schemeless slug".into()));
+            } else if c.key.matches('/').count() > 2 || c.key.len() > 64 {
+                malformed.push(note(c, "key is overly deep or long; keep 1-2 short segments".into()));
             }
-            if let Some(why) = weak_cue_reason(&c.cue) {
-                weak.push(item(c, None, Some(why.into())));
+            let cue_l = c.cue.trim().to_ascii_lowercase();
+            if c.cue.trim().chars().count() < 24 {
+                weak.push(note(c, "cue shorter than 24 characters".into()));
+            } else if cue_l.starts_with("recall:")
+                || cue_l.starts_with("see ")
+                || ["see child", "refer to child", "contains the following"].iter().any(|p| cue_l.contains(p))
+            {
+                weak.push(note(c, "routing-only stub phrasing in cue".into()));
             }
             let body_tok = estimate_tokens(&c.body);
             if body_tok > bloated_lim {
-                bloated.push(item(c, Some(body_tok), None));
+                bloated.push(finding(c, Some(body_tok), None));
             }
             if c.valid_until_ms.is_some_and(|u| u <= now) {
-                stale.push(item(c, None, Some("expired; verify before archiving".into())));
+                stale.push(note(c, "expired; verify before archiving".into()));
             } else if c.kind == ClaimKind::Episode && c.updated_at_ms < stale_cutoff {
                 let d = (now - c.updated_at_ms) / 86_400_000;
-                stale.push(item(c, None, Some(format!("episode untouched {d}d; verify before archiving"))));
+                stale.push(note(c, format!("episode untouched {d}d; verify before archiving")));
             }
             let hay = format!("{}\n{}", c.cue, c.body).to_ascii_lowercase();
-            let rels = ["yesterday", "last week", "last month", "earlier today", "days ago"];
-            if let Some(p) = rels.into_iter().find(|p| hay.contains(p)) {
-                rel.push(item(c, None, Some(format!("relative time phrase '{p}'"))));
+            if let Some(p) = ["yesterday", "last week", "last month", "earlier today", "days ago"]
+                .into_iter()
+                .find(|p| hay.contains(p))
+            {
+                rel.push(note(c, format!("relative time phrase '{p}'")));
             }
         }
         bloated.sort_by_key(|a| std::cmp::Reverse(a.estimated_tokens));
@@ -176,51 +182,14 @@ pub fn audit_memory(engine: &MemoryEngine, opts: &AuditOptions) -> Result<AuditR
         Ok(AuditReport {
             namespace: ns.into(),
             summary: AuditSummary {
-                active_claims: active.len(),
-                archived_claims: archived,
-                conflicted_claims: conflicted.len(),
-                always_boot_claims: boot.len(),
-                boot_tokens_used: boot_tokens,
-                boot_token_budget: DEFAULT_L0_TOKEN_BUDGET,
-                embeddings_indexed: indexed,
-                embeddings_missing: active.len().saturating_sub(indexed),
+                active_claims: active.len(), archived_claims: archived, conflicted_claims: conflicted.len(),
+                always_boot_claims: boot.len(), boot_tokens_used: boot_tokens, boot_token_budget: DEFAULT_L0_TOKEN_BUDGET,
+                embeddings_indexed: indexed, embeddings_missing: active.len().saturating_sub(indexed),
             },
-            boot_claims: boot,
-            malformed_keys: malformed,
-            weak_cues: weak,
-            bloated_claims: bloated,
-            similar_pairs,
-            stale_episodes: stale,
-            conflicted_claims: conflicted,
-            relative_date_claims: rel,
+            boot_claims: boot, malformed_keys: malformed, weak_cues: weak, bloated_claims: bloated,
+            similar_pairs, stale_episodes: stale, conflicted_claims: conflicted, relative_date_claims: rel,
         })
     })
-}
-
-fn malformed_key_reason(key: &str) -> Option<&'static str> {
-    if key.contains("://") {
-        Some("key uses legacy URI scheme; replace with short schemeless slug")
-    } else if key.matches('/').count() > 2 || key.len() > 64 {
-        Some("key is overly deep or long; keep 1-2 short segments")
-    } else {
-        None
-    }
-}
-
-fn weak_cue_reason(cue: &str) -> Option<&'static str> {
-    let (cue, lower) = (cue.trim(), cue.trim().to_ascii_lowercase());
-    let stub = lower.starts_with("recall:")
-        || lower.starts_with("see ")
-        || ["see child", "refer to child", "contains the following"]
-            .into_iter()
-            .any(|p| lower.contains(p));
-    if cue.chars().count() < 24 {
-        Some("cue shorter than 24 characters")
-    } else if stub {
-        Some("routing-only stub phrasing in cue")
-    } else {
-        None
-    }
 }
 
 fn find_similar_pairs(
@@ -234,12 +203,12 @@ fn find_similar_pairs(
     let mut pairs = Vec::new();
     for (i, a) in scan.iter().enumerate() {
         for b in &scan[(i + 1)..] {
-            let (lo, hi) = if a.id <= b.id {
-                (&a.id, &b.id)
+            let pair = if a.id <= b.id {
+                (a.id.clone(), b.id.clone())
             } else {
-                (&b.id, &a.id)
+                (b.id.clone(), a.id.clone())
             };
-            if linked.contains(&(lo.clone(), hi.clone())) {
+            if linked.contains(&pair) {
                 continue;
             }
             let (similarity, reason) = if a.title.eq_ignore_ascii_case(&b.title) {

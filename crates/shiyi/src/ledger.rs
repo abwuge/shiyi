@@ -5,21 +5,20 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use shiyi_core::{
+use shiyi_proto::{
     ContextAction, ContextPlan, DirectiveLevel, EventKind, InvalidationEntry, PlannedItem,
     estimate_tokens,
 };
 
+const MAX_TRACKED_SESSIONS: usize = 64;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PackedDelivery {
-    pub event_id: String,
     pub prompt_block: Option<String>,
     pub delivered_ids: Vec<String>,
     pub truncated_ids: Vec<String>,
     pub actions: Vec<ContextAction>,
     pub stale_cache: bool,
-    pub timed_out: bool,
-    pub tokens_used: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -50,27 +49,17 @@ impl ClientLedgerState {
         }
     }
 
-    pub fn apply_invalidations(
-        &mut self,
-        change_seq: u64,
-        full_resync: bool,
-        entries: &[InvalidationEntry],
-    ) {
-        if full_resync {
-            self.cached_items.clear();
-            self.sessions.clear();
-        } else {
-            for inv in entries {
-                if matches!(
-                    inv.kind.as_str(),
-                    "archive" | "revoke" | "purge" | "supersede"
-                ) {
-                    self.cached_items.remove(&inv.claim_id);
-                }
-                for delivered in self.sessions.values_mut() {
-                    if delivered.get(&inv.claim_id).is_some_and(|&r| r < inv.rev) {
-                        delivered.remove(&inv.claim_id);
-                    }
+    pub fn apply_invalidations(&mut self, change_seq: u64, entries: &[InvalidationEntry]) {
+        for inv in entries {
+            if matches!(
+                inv.kind.as_str(),
+                "archived" | "revoked" | "purged" | "superseded"
+            ) {
+                self.cached_items.remove(&inv.claim_id);
+            }
+            for delivered in self.sessions.values_mut() {
+                if delivered.get(&inv.claim_id).is_some_and(|&r| r < inv.rev) {
+                    delivered.remove(&inv.claim_id);
                 }
             }
         }
@@ -85,18 +74,18 @@ impl ClientLedgerState {
         token_budget: usize,
         stale_cache: bool,
     ) -> PackedDelivery {
-        self.apply_invalidations(plan.change_seq, plan.full_resync, &plan.invalidations);
-        let delivered_map = self.sessions.entry(session_id.to_string()).or_default();
-        let (mut lines, mut delivered_ids, mut truncated_ids, mut tokens_used) =
+        self.apply_invalidations(plan.change_seq, &plan.invalidations);
+        let delivered_map = self.sessions.entry(session_id.into()).or_default();
+        let (mut lines, mut delivered_ids, mut truncated_ids, mut used) =
             (Vec::new(), Vec::new(), Vec::new(), 0usize);
 
-        for item in plan.required.iter().chain(plan.suggestions.iter()) {
+        for item in plan.required.iter().chain(&plan.suggestions) {
             self.cached_items
                 .insert(item.claim_id.clone(), item.clone());
-            let allow_re_remind = event_kind == EventKind::ToolCall
+            let re_remind = event_kind == EventKind::ToolCall
                 || (event_kind == EventKind::ToolResult && item.is_diagnostic)
                 || item.directive_level == DirectiveLevel::MandatoryBlock;
-            if delivered_map.get(&item.claim_id) == Some(&item.rev) && !allow_re_remind {
+            if delivered_map.get(&item.claim_id) == Some(&item.rev) && !re_remind {
                 continue;
             }
             let line = format!(
@@ -107,16 +96,26 @@ impl ClientLedgerState {
                 item.cue
             );
             let est = estimate_tokens(&line) + 2;
-            if tokens_used + est > token_budget
-                && item.directive_level != DirectiveLevel::MandatoryBlock
-            {
+            if used + est > token_budget && item.directive_level != DirectiveLevel::MandatoryBlock {
                 truncated_ids.push(item.claim_id.clone());
                 continue;
             }
-            tokens_used += est;
+            used += est;
             delivered_map.insert(item.claim_id.clone(), item.rev);
             delivered_ids.push(item.claim_id.clone());
             lines.push(line);
+        }
+        while self.sessions.len() > MAX_TRACKED_SESSIONS {
+            let Some(k) = self
+                .sessions
+                .keys()
+                .find(|k| k.as_str() != session_id)
+                .cloned()
+            else {
+                break;
+            };
+            self.sessions.remove(&k);
+            self.pending_diagnostics.remove(&k);
         }
 
         let hdr = if stale_cache {
@@ -125,14 +124,11 @@ impl ClientLedgerState {
             "[Shiyi memory]"
         };
         PackedDelivery {
-            event_id: plan.event_id.clone(),
             prompt_block: (!lines.is_empty()).then(|| format!("{hdr}\n{}", lines.join("\n"))),
             delivered_ids,
             truncated_ids,
             actions: plan.actions.clone(),
             stale_cache,
-            timed_out: false,
-            tokens_used,
         }
     }
 
@@ -147,7 +143,6 @@ impl ClientLedgerState {
         ContextPlan {
             event_id,
             change_seq: self.last_change_seq,
-            full_resync: false,
             required,
             suggestions: Vec::new(),
             invalidations: Vec::new(),

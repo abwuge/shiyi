@@ -1,9 +1,9 @@
 ---
 name: shiyi-memory-organize
-description: Audit, consolidate, and refine long-term memories in Shiyi (拾遗) using live diagnostics, dual-axis review, and reversible atomic batches. Use when asked to organize, clean up, audit, or consolidate memories, or when resolving repeated recall misses and contradictions.
+description: Audit, consolidate, and refine long-term memories in Shiyi using live diagnostics, dual-axis review, and reversible atomic batches. Use when asked to organize, clean up, audit, or consolidate memories, or when resolving repeated recall misses and contradictions.
 ---
 
-# Shiyi (拾遗) Memory Audit and Consolidation
+# Shiyi Memory Audit and Consolidation
 
 Organizing memory is not folder housekeeping; it improves what future sessions recall and decide. Run this four-phase workflow using Shiyi's MCP tools.
 
@@ -27,7 +27,7 @@ Evaluate candidates along both axes:
 ### A. Cognitive Validity (Decision Value and Truth)
 
 - **Decision-value filter (dead data)**: Ask whether reading the claim changes a future judgment or action. Move chronological work diaries, per-iteration command logs, CI timelines, and raw test output out of memory.
-- **Observation vs. inference**: Preserve load-bearing facts, mechanisms, numerical counterexamples, sources, and applicability boundaries. Convert relative time references (`yesterday`, `last week`, `earlier today`) into absolute dates (`YYYY-MM-DD`). Never strip supporting evidence while compressing prose.
+- **Observation vs. inference**: Preserve load-bearing facts, mechanisms, numerical counterexamples, sources, and applicability boundaries. Convert relative time references (`yesterday`, `last week`, `earlier today`) into absolute dates (`YYYY-MM-DD`). Never strip supporting context while compressing prose.
 - **Contradictions and belief duels**: When two active claims conflict, check provenance (`user_explicit > authorized_maintainer > autonomous_extract > untrusted_repo`), timestamps, and scope boundaries. Reconcile by updating or superseding the outdated claim rather than appending conflicting narratives or dated duplicates. If both hold in distinct contexts, state the boundary explicitly in each.
 - **Relapse and failed-cure autopsy**: When a mistake recurs *after* a preventive rule was already stored, inspect why the old claim failed (wrong `scope.project`, vague `cue`, missing `conditions` such as `keywords`/`tools`/`error_codes`, or shallow advice) and repair the root cause instead of creating another duplicate lesson.
 
@@ -50,7 +50,7 @@ Evaluate candidates along both axes:
   - Forbidden for `organizer`: rewriting or archiving `user_explicit` claims, widening `scope`, elevating `directive_level` to `mandatory_block`, or `purge`.
 - If a `user_explicit` claim appears stale, contradictory, or mis-scoped, do not bypass governance—list it in your report as a concrete recommendation for explicit user approval.
 - **Anti-thrash rule**: Do not revise the same claim repeatedly within one session; converge all edits for a claim into one clean update.
-- Optionally call `memory_maintain` to expire deferred proposals, archive stale `autonomous_extract` episodes, and prune expired snapshots and invocation logs.
+- Optionally call `memory_maintain` to archive stale `autonomous_extract` episodes and prune expired audit snapshots and invocation logs.
 
 ## Phase 4: Verify and Report
 
