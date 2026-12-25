@@ -2,25 +2,19 @@ mod auth;
 mod embed;
 mod oauth;
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Instant};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Path, Query, Request, State},
+    extract::{DefaultBodyLimit, Request, State},
     http::StatusCode,
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use clap::{Args, Parser, Subcommand};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use shiyi_core::{
-    ActorRole, BatchProposalRequest, ClaimStatus, CoreError, DEFAULT_NAMESPACE, MemoryEngine,
-    ResolveContext, ResolveEvent,
-    mcp::handle_mcp_request,
-    telemetry::{InvocationLogger, InvocationQuery, InvocationRecord, summarize_resolve_plan},
-};
+use shiyi_core::{MemoryEngine, mcp::handle_mcp_request, telemetry::InvocationLogger};
 
 use crate::{
     auth::{AuthGuard, CallerIdentity},
@@ -81,66 +75,6 @@ struct AppState {
     embedding_model: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct ResolveBody {
-    #[serde(default)]
-    context: ResolveContext,
-    event: ResolveEvent,
-}
-#[derive(Deserialize)]
-struct ExplainBody {
-    query: String,
-    #[serde(default)]
-    context: ResolveContext,
-}
-#[derive(Deserialize)]
-struct UndoBody {
-    batch_id: String,
-    actor_id: Option<String>,
-    #[serde(default)]
-    reason: String,
-}
-#[derive(Deserialize)]
-struct SearchBody {
-    #[serde(default = "default_ns")]
-    namespace: String,
-    project: Option<String>,
-    key_prefix: Option<String>,
-    #[serde(default)]
-    query: String,
-    #[serde(default = "default_limit")]
-    limit: usize,
-}
-#[derive(Deserialize)]
-struct LookupBody {
-    id_or_key: String,
-    #[serde(default = "default_ns")]
-    namespace: String,
-}
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct TransitionBody {
-    actor_role: ActorRole,
-    actor_id: Option<String>,
-    reason: String,
-}
-#[derive(Deserialize)]
-struct MaintainBody {
-    undo_retention_days: Option<u64>,
-}
-#[derive(Deserialize)]
-struct StatsQuery {
-    since_ms: Option<i64>,
-    #[serde(default = "default_limit")]
-    top_n: usize,
-}
-
-fn default_ns() -> String {
-    DEFAULT_NAMESPACE.into()
-}
-fn default_limit() -> usize {
-    20
-}
 fn non_empty(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
@@ -223,16 +157,6 @@ async fn serve(a: ServeArgs) {
         embedding_model: active_embed_model.clone(),
     });
     let protected = Router::new()
-        .route("/v1/resolve", post(v1_resolve))
-        .route("/v1/propose-batch", post(v1_propose_batch))
-        .route("/v1/explain", post(v1_explain))
-        .route("/v1/undo-batch", post(v1_undo_batch))
-        .route("/v1/search", post(v1_search))
-        .route("/v1/claims/lookup", post(v1_lookup))
-        .route("/v1/claims/{id}/{action}", post(v1_transition))
-        .route("/v1/maintain", post(v1_maintain))
-        .route("/v1/invocations", get(v1_invocations_list))
-        .route("/v1/invocations/stats", get(v1_invocations_stats))
         .route(
             "/mcp",
             post(mcp_post).delete(|| async { StatusCode::NO_CONTENT }),
@@ -280,331 +204,23 @@ async fn healthz(State(s): State<Arc<AppState>>) -> Json<Value> {
     }))
 }
 
-fn core_err_status(err: &CoreError) -> StatusCode {
-    match err {
-        CoreError::NotFound(_) => StatusCode::NOT_FOUND,
-        CoreError::RevConflict { .. } => StatusCode::CONFLICT,
-        CoreError::PermissionDenied(_) => StatusCode::FORBIDDEN,
-        CoreError::Validation(_) | CoreError::CycleDetected => StatusCode::BAD_REQUEST,
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
-    }
-}
-
-fn core_result_resp<T: Serialize>(
-    res: Result<shiyi_core::Result<T>, tokio::task::JoinError>,
-) -> Response {
-    match res {
-        Ok(Ok(val)) => Json(val).into_response(),
-        Ok(Err(err)) => (
-            core_err_status(&err),
-            Json(json!({ "error": err.to_string() })),
-        )
-            .into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
-}
-
-async fn run_logged<T, F, M>(
-    state: Arc<AppState>,
-    mut rec: InvocationRecord,
-    f: F,
-    summarize: M,
-) -> Response
-where
-    T: Serialize + Send + 'static,
-    F: FnOnce(&MemoryEngine) -> shiyi_core::Result<T> + Send + 'static,
-    M: FnOnce(&T, &mut InvocationRecord) + Send + 'static,
-{
-    let (start, eng, logger) = (
-        Instant::now(),
-        state.engine.clone(),
-        state.invocations.clone(),
-    );
-    core_result_resp(
-        tokio::task::spawn_blocking(move || {
-            let res = f(&eng);
-            match &res {
-                Ok(val) => {
-                    rec.status_code = 200;
-                    rec.ok = true;
-                    summarize(val, &mut rec);
-                }
-                Err(err) => {
-                    rec.status_code = core_err_status(err).as_u16();
-                    rec.ok = false;
-                    rec.error_message = Some(err.to_string());
-                }
-            }
-            rec.latency_ms = start.elapsed().as_millis() as u64;
-            if let Some(inv) = logger {
-                inv.record(rec);
-            }
-            res
-        })
-        .await,
-    )
-}
-
-async fn run_inv<T, F>(state: &AppState, f: F) -> Response
-where
-    T: Serialize + Send + 'static,
-    F: FnOnce(&InvocationLogger) -> Result<T, String> + Send + 'static,
-{
-    let Some(inv) = state.invocations.clone() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "invocation logging is disabled" })),
-        )
-            .into_response();
-    };
-    match tokio::task::spawn_blocking(move || f(&inv)).await {
-        Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err(e)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e })),
-        )
-            .into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
-}
-
-fn rest_rec(op: &str, caller: &CallerIdentity, ns: &str) -> InvocationRecord {
-    InvocationRecord {
-        transport: "rest".into(),
-        operation: op.into(),
-        caller_id: caller.caller_id.clone(),
-        namespace: ns.into(),
-        meta: json!({}),
-        ..InvocationRecord::default()
-    }
-}
-
-async fn v1_resolve(
-    State(s): State<Arc<AppState>>,
-    Extension(c): Extension<CallerIdentity>,
-    Json(b): Json<ResolveBody>,
-) -> Response {
-    let mut rec = rest_rec("resolve", &c, &b.context.scope.namespace);
-    rec.project = b.context.scope.project.clone();
-    rec.agent = b.context.scope.agent.clone();
-    rec.event_kind = Some(b.event.kind.as_str().into());
-    rec.tool_name = b.event.tool_name.clone();
-    rec.query_text = b.event.text.clone();
-    run_logged(
-        s,
-        rec,
-        move |e| e.resolve(&b.context, &b.event),
-        |p, r| {
-            let (cnt, keys, meta) = summarize_resolve_plan(p);
-            r.result_count = cnt;
-            r.returned_keys = keys;
-            r.meta = meta;
-        },
-    )
-    .await
-}
-
-async fn v1_explain(
-    State(s): State<Arc<AppState>>,
-    Extension(c): Extension<CallerIdentity>,
-    Json(b): Json<ExplainBody>,
-) -> Response {
-    let mut rec = rest_rec("explain", &c, &b.context.scope.namespace);
-    rec.project = b.context.scope.project.clone();
-    rec.query_text = Some(b.query.clone());
-    run_logged(
-        s,
-        rec,
-        move |e| e.explain(&b.query, &b.context, None),
-        |rep, r| {
-            r.result_count = rep.entries.len();
-            r.returned_keys = rep
-                .entries
-                .iter()
-                .take(20)
-                .map(|e| e.claim.key.clone())
-                .collect();
-        },
-    )
-    .await
-}
-
-async fn v1_search(
-    State(s): State<Arc<AppState>>,
-    Extension(c): Extension<CallerIdentity>,
-    Json(b): Json<SearchBody>,
-) -> Response {
-    let mut rec = rest_rec("search", &c, &b.namespace);
-    rec.project = b.project.clone();
-    rec.query_text = if !b.query.is_empty() {
-        Some(b.query.clone())
-    } else {
-        b.key_prefix.as_ref().map(|p| format!("prefix:{p}"))
-    };
-    rec.meta = json!({ "key_prefix": b.key_prefix, "limit": b.limit });
-    run_logged(
-        s,
-        rec,
-        move |e| {
-            e.search(
-                &b.namespace,
-                b.project.as_deref(),
-                b.key_prefix.as_deref(),
-                &b.query,
-                b.limit,
-            )
-        },
-        |cl, r| {
-            r.result_count = cl.len();
-            r.returned_keys = cl.iter().take(20).map(|x| x.key.clone()).collect();
-        },
-    )
-    .await
-}
-
-async fn v1_lookup(
-    State(s): State<Arc<AppState>>,
-    Extension(c): Extension<CallerIdentity>,
-    Json(b): Json<LookupBody>,
-) -> Response {
-    let mut rec = rest_rec("get", &c, &b.namespace);
-    rec.query_text = Some(b.id_or_key.clone());
-    run_logged(
-        s,
-        rec,
-        move |e| e.get_claim(&b.id_or_key, &b.namespace),
-        |d, r| {
-            r.result_count = 1;
-            r.returned_keys = vec![d.claim.key.clone()];
-        },
-    )
-    .await
-}
-
-async fn v1_propose_batch(
-    State(s): State<Arc<AppState>>,
-    Extension(c): Extension<CallerIdentity>,
-    Json(mut b): Json<BatchProposalRequest>,
-) -> Response {
-    if b.actor_id.is_empty() || b.actor_id == "agent" {
-        b.actor_id = c.caller_id.clone();
-    }
-    let (rec, role, n) = (
-        rest_rec("propose", &c, &b.namespace),
-        b.actor_role.as_str().to_string(),
-        b.proposals.len(),
-    );
-    run_logged(
-        s,
-        rec,
-        move |e| e.submit_batch(&b),
-        move |res, r| {
-            r.result_count = res.outcomes.len();
-            r.meta = json!({ "batch_id": res.batch_id, "actor_role": role, "proposal_count": n,
-            "verdicts": res.outcomes.iter().map(|o| o.verdict.as_str()).collect::<Vec<_>>() });
-        },
-    )
-    .await
-}
-
-async fn v1_undo_batch(
-    State(s): State<Arc<AppState>>,
-    Extension(c): Extension<CallerIdentity>,
-    Json(b): Json<UndoBody>,
-) -> Response {
-    let mut rec = rest_rec("undo", &c, DEFAULT_NAMESPACE);
-    rec.query_text = Some(b.batch_id.clone());
-    let actor = b.actor_id.unwrap_or(c.caller_id);
-    run_logged(
-        s,
-        rec,
-        move |e| e.undo_batch(&b.batch_id, &actor, &b.reason),
-        |res, r| {
-            r.result_count = res.reverted_claim_ids.len();
-            r.meta = json!({ "conflicts": res.conflicts.len() });
-        },
-    )
-    .await
-}
-
-async fn v1_transition(
-    State(s): State<Arc<AppState>>,
-    Path((id, action)): Path<(String, String)>,
-    Extension(c): Extension<CallerIdentity>,
-    Json(b): Json<TransitionBody>,
-) -> Response {
-    let status = match action.as_str() {
-        "archive" => ClaimStatus::Archived,
-        "revoke" => ClaimStatus::Revoked,
-        "purge" => ClaimStatus::Purged,
-        _ => return (StatusCode::NOT_FOUND, "unknown action").into_response(),
-    };
-    let mut rec = rest_rec("lifecycle", &c, DEFAULT_NAMESPACE);
-    rec.query_text = Some(format!("{action}:{id}"));
-    let actor = b.actor_id.unwrap_or(c.caller_id);
-    run_logged(
-        s,
-        rec,
-        move |e| {
-            Ok(
-                e.transition_status(&id, status, b.actor_role, &actor, &b.reason)?
-                    .0,
-            )
-        },
-        move |claim, r| {
-            r.result_count = 1;
-            r.returned_keys = vec![claim.key.clone()];
-            r.meta = json!({ "action": action });
-        },
-    )
-    .await
-}
-
-async fn v1_maintain(
-    State(s): State<Arc<AppState>>,
-    Extension(c): Extension<CallerIdentity>,
-    Json(b): Json<MaintainBody>,
-) -> Response {
-    if s.embedding_model.is_some() {
-        let eng = s.engine.clone();
-        tokio::spawn(async move {
-            let _ = tokio::task::spawn_blocking(move || eng.backfill_embeddings(25)).await;
-        });
-    }
-    let pruned_inv = s.invocations.as_ref().map_or(0, |inv| inv.prune());
-    run_logged(
-        s,
-        rest_rec("maintain", &c, DEFAULT_NAMESPACE),
-        move |e| e.maintain(b.undo_retention_days),
-        move |_, r| {
-            r.meta = json!({ "pruned_invocations": pruned_inv });
-        },
-    )
-    .await
-}
-
-async fn v1_invocations_list(
-    State(s): State<Arc<AppState>>,
-    Query(q): Query<InvocationQuery>,
-) -> Response {
-    run_inv(&s, move |inv| {
-        inv.list(&q).map(|entries| json!({ "entries": entries }))
-    })
-    .await
-}
-
-async fn v1_invocations_stats(
-    State(s): State<Arc<AppState>>,
-    Query(q): Query<StatsQuery>,
-) -> Response {
-    run_inv(&s, move |inv| inv.stats(q.since_ms, q.top_n)).await
-}
-
 async fn mcp_post(
     State(s): State<Arc<AppState>>,
     Extension(c): Extension<CallerIdentity>,
     Json(body): Json<Value>,
 ) -> Response {
+    if s.embedding_model.is_some()
+        && body
+            .get("params")
+            .and_then(|p| p.get("name"))
+            .and_then(Value::as_str)
+            == Some("memory_maintain")
+    {
+        let eng = s.engine.clone();
+        tokio::spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || eng.backfill_embeddings(25)).await;
+        });
+    }
     let (eng, inv, oauth, cid) = (
         s.engine.clone(),
         s.invocations.clone(),

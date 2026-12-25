@@ -363,37 +363,39 @@ async fn mcp_tools_propose_undo_and_invocation_telemetry_work_end_to_end() {
         1
     );
 
-    // 2. REST resolve redacts secrets; invalid MCP call logs -32602 error.
-    let res_resp: Value = srv.http.post(format!("{}/v1/resolve", srv.base_url)).bearer_auth(API_TOKEN)
-        .json(&json!({
-            "context": { "scope": { "namespace": "default", "project": "shiyi", "agent": "antigravity" } },
-            "event": { "kind": "user_message", "text": "check token sk-proj-abcdefghijklmnopqrstuvwxyz123456" }
-        })).send().await.unwrap().json().await.unwrap();
-    assert!(res_resp["event_id"].is_string());
+    // 2. MCP resolve redacts secrets; invalid MCP call logs -32602 error.
+    let res_resp = mcp_call(&srv, API_TOKEN, json!({
+        "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+        "params": {
+            "name": "memory_resolve",
+            "arguments": {
+                "context": { "scope": { "namespace": "default", "project": "shiyi", "agent": "antigravity" } },
+                "event": { "kind": "user_message", "text": "check token sk-proj-abcdefghijklmnopqrstuvwxyz123456" }
+            }
+        }
+    })).await;
+    assert_eq!(res_resp["result"]["isError"], false);
+    assert!(res_resp["result"]["structuredContent"]["event_id"].is_string());
 
     let bad_mcp = mcp_call(&srv, API_TOKEN, json!({
-        "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+        "jsonrpc": "2.0", "id": 6, "method": "tools/call",
         "params": { "name": "memory_propose", "arguments": { "actor_role": "writer", "proposals": [] } }
     })).await;
     assert_eq!(bad_mcp["error"]["code"], -32602);
 
-    // 3. Inspect invocation logs via REST and MCP memory_invocations.
-    let inv_list: Value = srv
-        .http
-        .get(format!("{}/v1/invocations", srv.base_url))
-        .bearer_auth(API_TOKEN)
-        .query(&[("limit", "20")])
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
+    // 3. Inspect invocation logs and stats via MCP memory_invocations.
+    let inv_list = mcp_call(&srv, API_TOKEN, json!({
+        "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": { "name": "memory_invocations", "arguments": { "mode": "recent", "limit": 20 } }
+    })).await;
+    assert_eq!(inv_list["result"]["isError"], false);
+    let entries = inv_list["result"]["structuredContent"]["entries"]
+        .as_array()
         .unwrap();
-    let entries = inv_list["entries"].as_array().unwrap();
     assert!(entries.len() >= 4);
     let qtext = entries
         .iter()
-        .find(|e| e["operation"] == "resolve" && e["transport"] == "rest")
+        .find(|e| e["operation"] == "memory_resolve")
         .unwrap()["query_text"]
         .as_str()
         .unwrap();
@@ -401,43 +403,27 @@ async fn mcp_tools_propose_undo_and_invocation_telemetry_work_end_to_end() {
         !qtext.contains("abcdefghijklmnopqrstuvwxyz") && qtext.contains("[REDACTED:OPENAI_KEY]")
     );
 
-    let inv_stats: Value = srv
-        .http
-        .get(format!("{}/v1/invocations/stats", srv.base_url))
-        .bearer_auth(API_TOKEN)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert!(inv_stats["total_calls"].as_u64().unwrap() >= 4);
-    assert!(inv_stats["error_calls"].as_u64().unwrap() >= 1);
+    let mcp_stats = mcp_call(&srv, API_TOKEN, json!({
+        "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+        "params": { "name": "memory_invocations", "arguments": { "mode": "stats", "since_hours": 1 } }
+    })).await;
+    assert_eq!(mcp_stats["result"]["isError"], false);
+    let stats = &mcp_stats["result"]["structuredContent"];
+    assert!(stats["total_calls"].as_u64().unwrap() >= 4);
+    assert!(stats["error_calls"].as_u64().unwrap() >= 1);
     assert!(
-        inv_stats["recent_errors"]
+        stats["recent_errors"]
             .as_array()
             .unwrap()
             .iter()
             .any(|e| e["operation"] == "memory_propose")
     );
 
-    let mcp_stats = mcp_call(&srv, API_TOKEN, json!({
-        "jsonrpc": "2.0", "id": 6, "method": "tools/call",
-        "params": { "name": "memory_invocations", "arguments": { "mode": "stats", "since_hours": 1 } }
-    })).await;
-    assert_eq!(mcp_stats["result"]["isError"], false);
-    assert!(
-        mcp_stats["result"]["structuredContent"]["total_calls"]
-            .as_u64()
-            .unwrap()
-            >= 4
-    );
-
     let audit_resp = mcp_call(
         &srv,
         API_TOKEN,
         json!({
-            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
             "params": { "name": "memory_audit", "arguments": { "namespace": "default" } }
         }),
     )

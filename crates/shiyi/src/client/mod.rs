@@ -146,10 +146,10 @@ impl ShiyiClient {
         ))
     }
 
-    async fn post<T: DeserializeOwned>(
+    async fn mcp_call<T: DeserializeOwned>(
         &self,
-        path: &str,
-        body: &Value,
+        tool: &str,
+        args: &Value,
         timeout: Duration,
         gated: bool,
     ) -> ClientResult<T> {
@@ -159,17 +159,40 @@ impl ShiyiClient {
         if gated && lock(breaker).is_open() {
             return Err(ClientError::OfflineRequired);
         }
+        let rpc = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": tool, "arguments": args }
+        });
         let mut req = http
-            .post(format!("{}{path}", cfg.base_url))
+            .post(format!("{}/mcp", cfg.base_url))
             .timeout(timeout)
-            .json(body);
+            .json(&rpc);
         if let Some(tok) = &cfg.token {
             req = req.bearer_auth(tok);
         }
         match req.send().await {
             Ok(resp) if resp.status().is_success() => {
                 lock(breaker).ok();
-                Ok(resp.json().await?)
+                let val: Value = resp.json().await?;
+                if let Some(err) = val.get("error") {
+                    return Err(ClientError::Server {
+                        status: 400,
+                        body: err.to_string(),
+                    });
+                }
+                let res = val.get("result").cloned().unwrap_or(Value::Null);
+                if res.get("isError").and_then(Value::as_bool) == Some(true) {
+                    let body = res["content"][0]["text"]
+                        .as_str()
+                        .unwrap_or("mcp tool error")
+                        .to_string();
+                    return Err(ClientError::Server { status: 400, body });
+                }
+                let content = res.get("structuredContent").cloned().unwrap_or(Value::Null);
+                serde_json::from_value(content).map_err(|e| ClientError::Server {
+                    status: 500,
+                    body: format!("decode {tool}: {e}"),
+                })
             }
             Ok(resp) => Err(ClientError::Server {
                 status: resp.status().as_u16(),
@@ -182,19 +205,20 @@ impl ShiyiClient {
         }
     }
 
-    async fn rpc<T: DeserializeOwned>(&self, path: &str, body: &Value) -> ClientResult<T> {
-        self.post(path, body, Duration::from_secs(10), false).await
+    async fn rpc<T: DeserializeOwned>(&self, tool: &str, args: &Value) -> ClientResult<T> {
+        self.mcp_call(tool, args, Duration::from_secs(10), false)
+            .await
     }
 
     async fn dispatch<T: DeserializeOwned>(
         &self,
-        path: &str,
-        body: Value,
+        tool: &str,
+        args: Value,
         local: impl FnOnce(&MemoryEngine) -> shiyi_core::Result<T>,
     ) -> ClientResult<T> {
         match &self.backend {
             Backend::Local(e) => Ok(local(e)?),
-            Backend::Remote { .. } => self.rpc(path, &body).await,
+            Backend::Remote { .. } => self.rpc(tool, &args).await,
         }
     }
 
@@ -244,8 +268,8 @@ impl ShiyiClient {
             Backend::Local(e) => Ok(e.resolve(ctx, event)?),
             Backend::Remote { cfg, .. } => {
                 let timeout = Duration::from_millis(cfg.resolve_timeout_ms);
-                self.post(
-                    "/v1/resolve",
+                self.mcp_call(
+                    "memory_resolve",
                     &json!({ "context": ctx, "event": event }),
                     timeout,
                     true,
@@ -266,7 +290,7 @@ impl ShiyiClient {
             Backend::Local(e) => Ok(e.submit_batch(&req)?),
             Backend::Remote { .. } => {
                 let res = self
-                    .rpc("/v1/propose-batch", &serde_json::to_value(&req).unwrap())
+                    .rpc("memory_propose", &serde_json::to_value(&req).unwrap())
                     .await;
                 if matches!(res, Err(ClientError::Http(_))) {
                     let mut outbox = OfflineOutbox::load(&self.outbox_path);
@@ -288,7 +312,7 @@ impl ShiyiClient {
         let clean = redact_secrets(query);
         let core_report: CoreExplainReport = self
             .dispatch(
-                "/v1/explain",
+                "memory_explain",
                 json!({ "query": clean, "context": ctx }),
                 |e| e.explain(&clean, ctx, None),
             )
@@ -314,8 +338,8 @@ impl ShiyiClient {
         actor_id: &str,
         reason: &str,
     ) -> ClientResult<UndoBatchResult> {
-        let body = json!({ "batch_id": batch_id, "actor_id": actor_id, "reason": reason });
-        self.dispatch("/v1/undo-batch", body, |e| {
+        let body = json!({ "batch_id": batch_id, "reason": reason });
+        self.dispatch("memory_undo_batch", body, |e| {
             e.undo_batch(batch_id, actor_id, reason)
         })
         .await
@@ -329,19 +353,24 @@ impl ShiyiClient {
         query: &str,
         limit: usize,
     ) -> ClientResult<Vec<Claim>> {
-        let body = json!({ "namespace": namespace, "project": project, "key_prefix": key_prefix, "query": redact_secrets(query), "limit": limit });
-        self.dispatch("/v1/search", body, |e| {
-            e.search(namespace, project, key_prefix, query, limit)
-        })
-        .await
+        #[derive(Deserialize)]
+        struct SearchOut {
+            claims: Vec<Claim>,
+        }
+        match &self.backend {
+            Backend::Local(e) => Ok(e.search(namespace, project, key_prefix, query, limit)?),
+            Backend::Remote { .. } => {
+                let body = json!({ "namespace": namespace, "project": project, "key_prefix": key_prefix, "query": redact_secrets(query), "limit": limit });
+                let out: SearchOut = self.rpc("memory_search", &body).await?;
+                Ok(out.claims)
+            }
+        }
     }
 
     pub async fn get_claim(&self, id_or_key: &str, namespace: &str) -> ClientResult<ClaimDetail> {
         let body = json!({ "id_or_key": id_or_key, "namespace": namespace });
-        self.dispatch("/v1/claims/lookup", body, |e| {
-            e.get_claim(id_or_key, namespace)
-        })
-        .await
+        self.dispatch("memory_get", body, |e| e.get_claim(id_or_key, namespace))
+            .await
     }
 
     pub async fn transition_status(
@@ -352,25 +381,31 @@ impl ShiyiClient {
         actor_id: &str,
         reason: &str,
     ) -> ClientResult<Claim> {
+        #[derive(Deserialize)]
+        struct LifecycleOut {
+            claim: Claim,
+        }
         let action = match status {
             ClaimStatus::Archived => "archive",
             ClaimStatus::Revoked => "revoke",
             ClaimStatus::Purged => "purge",
             _ => return Err(ClientError::OfflineRequired),
         };
-        let body = json!({ "actor_role": actor_role, "actor_id": actor_id, "reason": reason });
-        self.dispatch(&format!("/v1/claims/{claim_id}/{action}"), body, |e| {
-            Ok(
-                e.transition_status(claim_id, status, actor_role, actor_id, reason)?
-                    .0,
-            )
-        })
-        .await
+        match &self.backend {
+            Backend::Local(e) => Ok(e
+                .transition_status(claim_id, status, actor_role, actor_id, reason)?
+                .0),
+            Backend::Remote { .. } => {
+                let body = json!({ "claim_id": claim_id, "action": action, "actor_role": actor_role, "reason": reason });
+                let out: LifecycleOut = self.rpc("memory_lifecycle", &body).await?;
+                Ok(out.claim)
+            }
+        }
     }
 
     pub async fn maintain(&self, undo_retention_days: Option<u64>) -> ClientResult<MaintainReport> {
         let body = json!({ "undo_retention_days": undo_retention_days });
-        self.dispatch("/v1/maintain", body, |e| e.maintain(undo_retention_days))
+        self.dispatch("memory_maintain", body, |e| e.maintain(undo_retention_days))
             .await
     }
 
