@@ -10,3 +10,7 @@ Shiyi keeps its core binaries (`shiyi`, `shiyid`) and installers (`scripts/insta
 - **`migrate <version>`**: Runs `migrations/<version>/migrate.sh` (macOS/Linux) or `migrations/<version>/migrate.ps1` (Windows) when `<from> < <version> <= <to>`.
 
 Once a newer breaking epoch is added with a `stop` pointing to the previous epoch's last compatible release tag, older `migrations/<old>/` directories can be removed from `main` without breaking multi-epoch upgrades.
+
+## Notes
+
+- SQLite schema migrations skip local `shiyi.db` files on remote-only client installations (`client.json` has `url` without `db_path`), guard against pre-0.3 schemas lacking `key`, and degrade safely when the host's system `sqlite3` library lacks FTS5 support.

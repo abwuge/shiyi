@@ -157,83 +157,97 @@ migrate_sqlite_db() {
     python3 - "$db_path" <<'PY'
 import json, sqlite3, sys
 path = sys.argv[1]
-conn = sqlite3.connect(path)
-cols = {r[1] for r in conn.execute("PRAGMA table_info(claims)")}
-tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+try:
+    conn = sqlite3.connect(path)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(claims)")}
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+except sqlite3.DatabaseError as exc:
+    print(f"Migration 0.4.0: skipped SQLite migration for {path} ({exc})", file=sys.stderr)
+    sys.exit(0)
 legacy_cols = {"scope_user", "scope_task", "valid_from_ms"}
 if not (cols & legacy_cols) and "evidences" not in tables:
     sys.exit(0)
-conn.execute("PRAGMA foreign_keys = OFF")
-conn.execute("BEGIN IMMEDIATE")
-conn.execute("DROP TABLE IF EXISTS evidences")
-if cols & legacy_cols:
-    conn.executescript("""
-        DROP TRIGGER IF EXISTS claims_ai;
-        DROP TRIGGER IF EXISTS claims_ad;
-        DROP TRIGGER IF EXISTS claims_au;
-        DROP TABLE IF EXISTS claims_fts;
-        CREATE TABLE claims_new (
-            id TEXT PRIMARY KEY, namespace TEXT NOT NULL, key TEXT NOT NULL, scope_json TEXT NOT NULL,
-            scope_project TEXT, scope_workspace TEXT, scope_agent TEXT,
-            kind TEXT NOT NULL, status TEXT NOT NULL, source_kind TEXT NOT NULL, directive_level TEXT NOT NULL,
-            title TEXT NOT NULL, cue TEXT NOT NULL, body TEXT NOT NULL, conditions_json TEXT NOT NULL,
-            always_boot INTEGER NOT NULL DEFAULT 0, content_hash TEXT NOT NULL,
-            priority INTEGER NOT NULL DEFAULT 50, valid_until_ms INTEGER,
-            rev INTEGER NOT NULL DEFAULT 1, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL,
-            created_by TEXT NOT NULL, updated_by TEXT NOT NULL, fts_text TEXT NOT NULL
-        );
-    """)
-    rows = conn.execute("""
-        SELECT id, namespace, key, scope_json, scope_project, scope_workspace, scope_agent,
-               kind, status, source_kind, directive_level, title, cue, body, conditions_json,
-               always_boot, content_hash, priority, valid_until_ms, rev,
-               created_at_ms, updated_at_ms, created_by, updated_by, fts_text
-        FROM claims
-    """).fetchall()
-    cleaned = []
-    for row in rows:
-        r = list(row)
-        try:
-            s = json.loads(r[3])
-            if isinstance(s, dict):
-                s.pop("user", None)
-                s.pop("task", None)
-                r[3] = json.dumps(s, separators=(",", ":"))
-        except Exception:
-            pass
-        cleaned.append(tuple(r))
-    conn.executemany(
-        "INSERT INTO claims_new VALUES (" + ",".join(["?"] * 25) + ")",
-        cleaned,
-    )
-    conn.executescript("""
-        DROP TABLE claims;
-        ALTER TABLE claims_new RENAME TO claims;
-        CREATE INDEX IF NOT EXISTS idx_claims_ns_status ON claims(namespace, status);
-        CREATE INDEX IF NOT EXISTS idx_claims_ns_key ON claims(namespace, key);
-        CREATE INDEX IF NOT EXISTS idx_claims_ns_hash ON claims(namespace, content_hash);
-        CREATE INDEX IF NOT EXISTS idx_claims_boot ON claims(namespace, priority, id)
-            WHERE always_boot = 1 AND status = 'active';
-        CREATE VIRTUAL TABLE claims_fts USING fts5(
-            fts_text, content='claims', content_rowid='rowid', tokenize='unicode61 remove_diacritics 2'
-        );
-        CREATE TRIGGER claims_ai AFTER INSERT ON claims BEGIN
-            INSERT INTO claims_fts(rowid, fts_text) VALUES (new.rowid, new.fts_text);
-        END;
-        CREATE TRIGGER claims_ad AFTER DELETE ON claims BEGIN
-            INSERT INTO claims_fts(claims_fts, rowid, fts_text) VALUES('delete', old.rowid, old.fts_text);
-        END;
-        CREATE TRIGGER claims_au AFTER UPDATE OF fts_text ON claims BEGIN
-            INSERT INTO claims_fts(claims_fts, rowid, fts_text) VALUES('delete', old.rowid, old.fts_text);
-            INSERT INTO claims_fts(rowid, fts_text) VALUES (new.rowid, new.fts_text);
-        END;
-        INSERT INTO claims_fts(claims_fts) VALUES('rebuild');
-    """)
-if "audit_log" in tables:
-    conn.execute("UPDATE audit_log SET actor_role = 'agent' WHERE actor_role = 'extractor'")
-conn.commit()
-conn.execute("PRAGMA foreign_keys = ON")
-print(f"Migration 0.4.0: upgraded SQLite schema in {path}")
+if (cols & legacy_cols) and "key" not in cols:
+    print(f"Migration 0.4.0: skipped pre-0.3 SQLite schema in {path} (missing 'key' column)", file=sys.stderr)
+    sys.exit(0)
+try:
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("BEGIN IMMEDIATE")
+    conn.execute("DROP TABLE IF EXISTS evidences")
+    if cols & legacy_cols:
+        conn.executescript("""
+            DROP TRIGGER IF EXISTS claims_ai;
+            DROP TRIGGER IF EXISTS claims_ad;
+            DROP TRIGGER IF EXISTS claims_au;
+            DROP TABLE IF EXISTS claims_fts;
+            CREATE TABLE claims_new (
+                id TEXT PRIMARY KEY, namespace TEXT NOT NULL, key TEXT NOT NULL, scope_json TEXT NOT NULL,
+                scope_project TEXT, scope_workspace TEXT, scope_agent TEXT,
+                kind TEXT NOT NULL, status TEXT NOT NULL, source_kind TEXT NOT NULL, directive_level TEXT NOT NULL,
+                title TEXT NOT NULL, cue TEXT NOT NULL, body TEXT NOT NULL, conditions_json TEXT NOT NULL,
+                always_boot INTEGER NOT NULL DEFAULT 0, content_hash TEXT NOT NULL,
+                priority INTEGER NOT NULL DEFAULT 50, valid_until_ms INTEGER,
+                rev INTEGER NOT NULL DEFAULT 1, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL,
+                created_by TEXT NOT NULL, updated_by TEXT NOT NULL, fts_text TEXT NOT NULL
+            );
+        """)
+        rows = conn.execute("""
+            SELECT id, namespace, key, scope_json, scope_project, scope_workspace, scope_agent,
+                   kind, status, source_kind, directive_level, title, cue, body, conditions_json,
+                   always_boot, content_hash, priority, valid_until_ms, rev,
+                   created_at_ms, updated_at_ms, created_by, updated_by, fts_text
+            FROM claims
+        """).fetchall()
+        cleaned = []
+        for row in rows:
+            r = list(row)
+            try:
+                s = json.loads(r[3])
+                if isinstance(s, dict):
+                    s.pop("user", None)
+                    s.pop("task", None)
+                    r[3] = json.dumps(s, separators=(",", ":"))
+            except Exception:
+                pass
+            cleaned.append(tuple(r))
+        conn.executemany(
+            "INSERT INTO claims_new VALUES (" + ",".join(["?"] * 25) + ")",
+            cleaned,
+        )
+        conn.executescript("""
+            DROP TABLE claims;
+            ALTER TABLE claims_new RENAME TO claims;
+            CREATE INDEX IF NOT EXISTS idx_claims_ns_status ON claims(namespace, status);
+            CREATE INDEX IF NOT EXISTS idx_claims_ns_key ON claims(namespace, key);
+            CREATE INDEX IF NOT EXISTS idx_claims_ns_hash ON claims(namespace, content_hash);
+            CREATE INDEX IF NOT EXISTS idx_claims_boot ON claims(namespace, priority, id)
+                WHERE always_boot = 1 AND status = 'active';
+            CREATE VIRTUAL TABLE claims_fts USING fts5(
+                fts_text, content='claims', content_rowid='rowid', tokenize='unicode61 remove_diacritics 2'
+            );
+            CREATE TRIGGER claims_ai AFTER INSERT ON claims BEGIN
+                INSERT INTO claims_fts(rowid, fts_text) VALUES (new.rowid, new.fts_text);
+            END;
+            CREATE TRIGGER claims_ad AFTER DELETE ON claims BEGIN
+                INSERT INTO claims_fts(claims_fts, rowid, fts_text) VALUES('delete', old.rowid, old.fts_text);
+            END;
+            CREATE TRIGGER claims_au AFTER UPDATE OF fts_text ON claims BEGIN
+                INSERT INTO claims_fts(claims_fts, rowid, fts_text) VALUES('delete', old.rowid, old.fts_text);
+                INSERT INTO claims_fts(rowid, fts_text) VALUES (new.rowid, new.fts_text);
+            END;
+            INSERT INTO claims_fts(claims_fts) VALUES('rebuild');
+        """)
+    if "audit_log" in tables:
+        conn.execute("UPDATE audit_log SET actor_role = 'agent' WHERE actor_role = 'extractor'")
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = ON")
+    print(f"Migration 0.4.0: upgraded SQLite schema in {path}")
+except sqlite3.DatabaseError as exc:
+    try:
+        conn.rollback()
+    except Exception:
+        pass
+    print(f"Migration 0.4.0: skipped SQLite migration for {path} ({exc})", file=sys.stderr)
 PY
   elif command -v sqlite3 >/dev/null 2>&1; then
     sqlite3 "$db_path" "DROP TABLE IF EXISTS evidences; UPDATE audit_log SET actor_role = 'agent' WHERE actor_role = 'extractor';" >/dev/null 2>&1 || true
@@ -241,11 +255,17 @@ PY
 }
 
 migrate_databases() {
-  migrate_sqlite_db "${CONFIG_DIR}/shiyi.db"
+  cfg_path="${CONFIG_DIR}/client.json"
+  remote_only=0
+  if [ -f "$cfg_path" ] && grep -q '"url"' "$cfg_path" && ! grep -q '"db_path"' "$cfg_path"; then
+    remote_only=1
+  fi
+  if [ "$remote_only" -eq 0 ]; then
+    migrate_sqlite_db "${CONFIG_DIR}/shiyi.db"
+  fi
   if [ -n "${SHIYI_DATA_DIR:-}" ]; then
     migrate_sqlite_db "${SHIYI_DATA_DIR}/shiyi.db"
   fi
-  cfg_path="${CONFIG_DIR}/client.json"
   if [ -f "$cfg_path" ]; then
     custom_db="$(sed -n 's/.*"db_path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$cfg_path" | head -n 1)"
     if [ -n "$custom_db" ] && [ "$custom_db" != "${CONFIG_DIR}/shiyi.db" ]; then
