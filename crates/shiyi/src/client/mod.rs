@@ -10,12 +10,11 @@ use std::{
 };
 
 use reqwest::Client;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use shiyi_core::{
-    ActorRole, BatchProposalRequest, BatchProposalResult, Claim, ClaimDetail, ClaimStatus,
-    ContextPlan, CoreError, CoreExplainReport, DEFAULT_TOTAL_TOKEN_BUDGET, MaintainReport,
-    MemoryEngine, ProposalOp, ResolveContext, ResolveEvent, UndoBatchResult, redact_secrets,
+    ContextPlan, CoreError, DEFAULT_TOTAL_TOKEN_BUDGET, MemoryEngine, ResolveContext, ResolveEvent,
+    redact_secrets,
 };
 use thiserror::Error;
 use url::Url;
@@ -133,12 +132,11 @@ impl ShiyiClient {
         tool: &str,
         args: &Value,
         timeout: Duration,
-        gated: bool,
     ) -> ClientResult<T> {
         let Backend::Remote { http, cfg, breaker } = &self.backend else {
             unreachable!()
         };
-        if gated && lock(breaker).is_open() {
+        if lock(breaker).is_open() {
             return Err(ClientError::OfflineRequired);
         }
         let rpc = json!({
@@ -187,23 +185,6 @@ impl ShiyiClient {
         }
     }
 
-    async fn rpc<T: DeserializeOwned>(&self, tool: &str, args: &Value) -> ClientResult<T> {
-        self.mcp_call(tool, args, Duration::from_secs(10), false)
-            .await
-    }
-
-    async fn dispatch<T: DeserializeOwned>(
-        &self,
-        tool: &str,
-        args: Value,
-        local: impl FnOnce(&MemoryEngine) -> shiyi_core::Result<T>,
-    ) -> ClientResult<T> {
-        match &self.backend {
-            Backend::Local(e) => Ok(local(e)?),
-            Backend::Remote { .. } => self.rpc(tool, &args).await,
-        }
-    }
-
     pub async fn resolve_and_pack(
         &self,
         session_id: &str,
@@ -241,121 +222,14 @@ impl ShiyiClient {
         match &self.backend {
             Backend::Local(e) => Ok(e.resolve(ctx, event)?),
             Backend::Remote { cfg, .. } => {
-                let timeout = Duration::from_millis(cfg.resolve_timeout_ms);
                 self.mcp_call(
                     "memory_resolve",
                     &json!({ "context": ctx, "event": event }),
-                    timeout,
-                    true,
+                    Duration::from_millis(cfg.resolve_timeout_ms),
                 )
                 .await
             }
         }
-    }
-
-    pub async fn propose_batch(
-        &self,
-        mut req: BatchProposalRequest,
-    ) -> ClientResult<BatchProposalResult> {
-        redact_batch_request(&mut req);
-        match &self.backend {
-            Backend::Local(e) => Ok(e.submit_batch(&req)?),
-            Backend::Remote { .. } => {
-                self.rpc("memory_propose", &serde_json::to_value(&req).unwrap())
-                    .await
-            }
-        }
-    }
-
-    pub async fn explain(
-        &self,
-        query: &str,
-        ctx: &ResolveContext,
-    ) -> ClientResult<CoreExplainReport> {
-        let clean = redact_secrets(query);
-        self.dispatch(
-            "memory_explain",
-            json!({ "query": clean, "context": ctx }),
-            |e| e.explain(&clean, ctx, None),
-        )
-        .await
-    }
-
-    pub async fn undo_batch(
-        &self,
-        batch_id: &str,
-        actor_id: &str,
-        reason: &str,
-    ) -> ClientResult<UndoBatchResult> {
-        let body = json!({ "batch_id": batch_id, "reason": reason });
-        self.dispatch("memory_undo_batch", body, |e| {
-            e.undo_batch(batch_id, actor_id, reason)
-        })
-        .await
-    }
-
-    pub async fn search(
-        &self,
-        namespace: &str,
-        project: Option<&str>,
-        key_prefix: Option<&str>,
-        query: &str,
-        limit: usize,
-    ) -> ClientResult<Vec<Claim>> {
-        #[derive(Deserialize)]
-        struct SearchOut {
-            claims: Vec<Claim>,
-        }
-        match &self.backend {
-            Backend::Local(e) => Ok(e.search(namespace, project, key_prefix, query, limit)?),
-            Backend::Remote { .. } => {
-                let body = json!({ "namespace": namespace, "project": project, "key_prefix": key_prefix, "query": redact_secrets(query), "limit": limit });
-                let out: SearchOut = self.rpc("memory_search", &body).await?;
-                Ok(out.claims)
-            }
-        }
-    }
-
-    pub async fn get_claim(&self, id_or_key: &str, namespace: &str) -> ClientResult<ClaimDetail> {
-        let body = json!({ "id_or_key": id_or_key, "namespace": namespace });
-        self.dispatch("memory_get", body, |e| e.get_claim(id_or_key, namespace))
-            .await
-    }
-
-    pub async fn transition_status(
-        &self,
-        claim_id: &str,
-        status: ClaimStatus,
-        actor_role: ActorRole,
-        actor_id: &str,
-        reason: &str,
-    ) -> ClientResult<Claim> {
-        #[derive(Deserialize)]
-        struct LifecycleOut {
-            claim: Claim,
-        }
-        let action = match status {
-            ClaimStatus::Archived => "archive",
-            ClaimStatus::Revoked => "revoke",
-            ClaimStatus::Purged => "purge",
-            _ => return Err(ClientError::OfflineRequired),
-        };
-        match &self.backend {
-            Backend::Local(e) => Ok(e
-                .transition_status(claim_id, status, actor_role, actor_id, reason)?
-                .0),
-            Backend::Remote { .. } => {
-                let body = json!({ "claim_id": claim_id, "action": action, "actor_role": actor_role, "reason": reason });
-                let out: LifecycleOut = self.rpc("memory_lifecycle", &body).await?;
-                Ok(out.claim)
-            }
-        }
-    }
-
-    pub async fn maintain(&self, undo_retention_days: Option<u64>) -> ClientResult<MaintainReport> {
-        let body = json!({ "undo_retention_days": undo_retention_days });
-        self.dispatch("memory_maintain", body, |e| e.maintain(undo_retention_days))
-            .await
     }
 
     pub fn queue_diagnostic(&self, session_id: &str, hint: String) {
@@ -401,31 +275,5 @@ pub fn should_bypass_proxy(base_url: &str) -> bool {
         }
         Ok(IpAddr::V6(v6)) => v6.is_loopback(),
         Err(_) => false,
-    }
-}
-
-fn redact_batch_request(req: &mut BatchProposalRequest) {
-    for prop in &mut req.proposals {
-        prop.reason = redact_secrets(&prop.reason);
-        prop.evidences
-            .iter_mut()
-            .for_each(|ev| ev.summary = redact_secrets(&ev.summary));
-        match &mut prop.op {
-            ProposalOp::Create { draft } | ProposalOp::Supersede { draft, .. } => {
-                (draft.title, draft.cue, draft.body) = (
-                    redact_secrets(&draft.title),
-                    redact_secrets(&draft.cue),
-                    redact_secrets(&draft.body),
-                );
-            }
-            ProposalOp::Update {
-                title, cue, body, ..
-            } => {
-                for field in [title, cue, body] {
-                    *field = field.as_deref().map(redact_secrets);
-                }
-            }
-            _ => {}
-        }
     }
 }

@@ -60,7 +60,12 @@ struct ToolCallPayload {
     args: Value,
 }
 
-pub async fn run_hook(host_name: &str, codex: bool, event_arg: Option<String>) {
+pub async fn run_hook(
+    host_name: &str,
+    codex: bool,
+    event_arg: Option<String>,
+    overrides: &ClientConfigOverrides,
+) {
     if env::var("SHIYI_EXTRACTION_FORK").as_deref() == Ok("1") {
         println!("{{}}");
         return;
@@ -86,7 +91,7 @@ pub async fn run_hook(host_name: &str, codex: bool, event_arg: Option<String>) {
         .as_deref()
         .filter(|s| !s.is_empty())
         .unwrap_or(input.hook_event_name.as_str());
-    let output = match build_client(&input) {
+    let output = match build_client(&input, overrides) {
         Some((client, ns)) => dispatch_event(&client, &ns, host, event_name, &input).await,
         None => json!({}),
     };
@@ -100,8 +105,11 @@ fn default_state_dir(input: &HookInput) -> PathBuf {
     home_shiyi_dir().join("state")
 }
 
-fn build_client(input: &HookInput) -> Option<(ShiyiClient, String)> {
-    let cfg = load_client_config(&ClientConfigOverrides::default());
+fn build_client(
+    input: &HookInput,
+    overrides: &ClientConfigOverrides,
+) -> Option<(ShiyiClient, String)> {
+    let cfg = load_client_config(overrides);
     let state_dir = default_state_dir(input);
     if let Some(base) = cfg.url {
         let mut r = RemoteConfig::new(base, cfg.token, state_dir);

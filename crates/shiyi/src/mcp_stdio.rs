@@ -6,7 +6,7 @@ use std::{
 
 use reqwest::Client;
 use serde_json::{Value, json};
-use shiyi_core::{MemoryEngine, mcp::handle_mcp_request};
+use shiyi_core::{MemoryEngine, mcp::handle_mcp_request, redact_secrets};
 
 use crate::{
     client::should_bypass_proxy,
@@ -94,12 +94,24 @@ fn parse_remote_response(text: &str) -> Result<Option<Value>, String> {
     ))
 }
 
+fn redact_json(val: &mut Value) {
+    match val {
+        Value::String(s) => *s = redact_secrets(s),
+        Value::Array(arr) => arr.iter_mut().for_each(redact_json),
+        Value::Object(map) => map.values_mut().for_each(redact_json),
+        _ => {}
+    }
+}
+
 async fn dispatch_remote<F: Fn(&str) -> Option<String>>(
     backend: &mut StdioBackend,
     overrides: &ClientConfigOverrides,
     env_get: &F,
-    body: &Value,
+    body: &mut Value,
 ) -> Option<Value> {
+    if let Some(args) = body.get_mut("params").and_then(|p| p.get_mut("arguments")) {
+        redact_json(args);
+    }
     let id = body.get("id").cloned();
     let StdioBackend::Remote { http, url, token } = backend else {
         unreachable!()
@@ -155,12 +167,12 @@ pub async fn serve_stdio_io<F: Fn(&str) -> Option<String>, R: BufRead, W: Write>
         if !trimmed.is_empty() {
             let resp = match serde_json::from_str::<Value>(trimmed) {
                 Err(e) => Some(rpc_error(None, -32700, format!("parse error: {e}"))),
-                Ok(body) => match &mut backend {
+                Ok(mut body) => match &mut backend {
                     StdioBackend::Local(eng) => {
                         handle_mcp_request(eng, None, "local-stdio", None, body)
                     }
                     StdioBackend::Remote { .. } => {
-                        dispatch_remote(&mut backend, &overrides, &env_get, &body).await
+                        dispatch_remote(&mut backend, &overrides, &env_get, &mut body).await
                     }
                 },
             };

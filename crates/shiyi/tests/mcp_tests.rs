@@ -211,6 +211,9 @@ async fn stdio_remote_forwards_bearer_token_and_hot_reloads_on_401() {
                     if got != Some(want.as_str()) {
                         return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
                     }
+                    if body.to_string().contains("secretvalue99887766") {
+                        return (StatusCode::BAD_REQUEST, "unredacted secret").into_response();
+                    }
                     match handle_mcp_request(&eng, None, "api-admin", None, body) {
                         Some(v) => Json(v).into_response(),
                         None => StatusCode::ACCEPTED.into_response(),
@@ -247,7 +250,7 @@ async fn stdio_remote_forwards_bearer_token_and_hot_reloads_on_401() {
                 None,
             ),
             (
-                json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string() + "\n",
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"token sk-proj-secretvalue99887766"}}}).to_string() + "\n",
                 Some(Box::new(move || {
                     *rot_tok.lock().unwrap() = "tok-v2".to_string();
                     fs::write(&rot_env, "SHIYI_TOKEN=tok-v2\n").unwrap();
@@ -277,5 +280,5 @@ async fn stdio_remote_forwards_bearer_token_and_hot_reloads_on_401() {
     assert_eq!(responses[0]["id"], 1);
     assert!(responses[0]["result"].is_object());
     assert_eq!(responses[1]["id"], 2);
-    assert!(responses[1]["result"]["tools"].as_array().unwrap().len() >= 9);
+    assert_eq!(responses[1]["result"]["isError"], false);
 }

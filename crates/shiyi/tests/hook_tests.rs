@@ -16,7 +16,7 @@ fn run_hook(
     extra_env: &[(&str, &str)],
 ) -> Value {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_shiyi"));
-    cmd.arg("hook")
+    cmd.args(["hook"])
         .args(extra_args)
         .arg(event)
         .env("HOME", db.parent().unwrap())
