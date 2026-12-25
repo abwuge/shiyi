@@ -1,6 +1,6 @@
 <div align="center">
 
-# Shiyi (拾遗)
+# Shiyi
 
 [![Release](https://img.shields.io/github/v/release/abwuge/shiyi?include_prereleases&label=release)](https://github.com/abwuge/shiyi/releases)
 [![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-blue.svg)](LICENSE)
@@ -111,5 +111,9 @@ Both `shiyi hook` and `shiyi mcp` share the same Shiyi client config (`client.js
 - **Organizer limits**: `actor_role = organizer` can fold duplicates, annotate relations, and archive non-explicit entries, but cannot rewrite `user_explicit` rules, widen scope, elevate directive level, or purge claims.
 - **Undo protection**: `undo-batch` appends reverse changes with monotonically increasing revision numbers and preserves claims modified after the reverted batch.
 - **Forgetting**: `archive` is reversible; `revoke` immediately stops distribution; `purge` permanently erases content, indexes, and historical audit snapshots.
+
+## Name
+
+Shiyi takes its name from the Chinese term 拾遗 (*shíyí*), a Tang Dynasty court office tasked with remonstrance, notably held by the poet Du Fu. The office existed to catch oversights and remind the ruler of neglected principles before mistakes took hold. In the same spirit, Shiyi pairs lifecycle hooks with persistent memory to surface standing rules, prior lessons, and explicit guardrails while an agent works.
 
 <sub>Versioned with <a href="https://pridever.org">PrideVer</a>.</sub>

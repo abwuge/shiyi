@@ -1,6 +1,6 @@
 # Shiyi Repository Rules
 
-- **Language**: Use pure English across code, comments, CLI/UI strings, and documentation (annotate the Chinese name only on the first mention in `README.md`; use `Shiyi` everywhere else).
+- **Language**: Use pure English across code, comments, CLI/UI strings, and documentation (mention the Chinese origin only in the Name section of `README.md`; use `Shiyi` everywhere else).
 - **Hard LOC and test budgets** (enforced by `python3 scripts/check_loc.py` and CI):
   - Production Rust source (`crates/<crate>/src/**/*.rs`): `shiyi-proto <= 600`, `shiyi-core <= 3,000`, `shiyi <= 1,200`, `shiyid <= 1,200`. Every crate under `crates/` must have a declared budget.
   - Every `#[test]` / `#[tokio::test]` function (in `tests/` or `src/`): `<= 160` LOC.
