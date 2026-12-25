@@ -155,7 +155,11 @@ impl Backend {
         {
             let _ = long_lived;
             let url = cfg.url.clone().ok_or_else(|| {
-                "remote server URL is not configured (set url in ~/.config/shiyi/client.json, ~/.config/shiyi/.env, SHIYI_URL, or --url)".to_string()
+                if cfg.local_db_configured {
+                    "remote server URL is not configured (local db_path detected; install the shiyi-local build for standalone SQLite mode)".to_string()
+                } else {
+                    "remote server URL is not configured (set url in ~/.config/shiyi/client.json, ~/.config/shiyi/.env, SHIYI_URL, or --url)".to_string()
+                }
             })?;
             Ok(Self {
                 http: build_http(&url)?,
@@ -306,11 +310,12 @@ impl Backend {
         let mut ledger = lock(&self.ledger);
         let (plan, stale) = match res {
             Ok(plan) => (plan, false),
-            Err(_) => (
+            Err(_) if event.kind == EventKind::Boot => (
                 ledger
                     .cached_boot_plan(event.event_id.unwrap_or_else(|| Uuid::now_v7().to_string())),
                 true,
             ),
+            Err(_) => return PackedDelivery::default(),
         };
         let packed = ledger.pack_plan(session_id, event.kind, &plan, budget, stale);
         ledger.save(&self.ledger_path);

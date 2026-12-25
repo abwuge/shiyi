@@ -23,6 +23,7 @@ pub struct ResolvedClientConfig {
     pub token: Option<String>,
     pub namespace: String,
     pub resolve_timeout_ms: Option<u64>,
+    pub local_db_configured: bool,
     pub state_dir: PathBuf,
 }
 
@@ -39,17 +40,6 @@ pub struct ResolvedClientConfig {
 
 fn clean(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
-}
-
-pub fn home_shiyi_dir_with<F: Fn(&str) -> Option<String>>(env_get: &F) -> PathBuf {
-    clean(env_get("SHIYI_CONFIG_DIR"))
-        .map(PathBuf::from)
-        .or_else(|| {
-            clean(env_get("HOME"))
-                .or_else(|| clean(env_get("USERPROFILE")))
-                .map(|h| PathBuf::from(h).join(".config/shiyi"))
-        })
-        .unwrap_or_else(|| env::temp_dir().join("shiyi"))
 }
 
 pub fn parse_dotenv(content: &str) -> BTreeMap<String, String> {
@@ -103,7 +93,14 @@ pub fn resolve_client_config_with<F: Fn(&str) -> Option<String>>(
     overrides: &ClientConfigOverrides,
     env_get: F,
 ) -> ResolvedClientConfig {
-    let base_dir = home_shiyi_dir_with(&env_get);
+    let base_dir = clean(env_get("SHIYI_CONFIG_DIR"))
+        .map(PathBuf::from)
+        .or_else(|| {
+            clean(env_get("HOME"))
+                .or_else(|| clean(env_get("USERPROFILE")))
+                .map(|h| PathBuf::from(h).join(".config/shiyi"))
+        })
+        .unwrap_or_else(|| env::temp_dir().join("shiyi"));
     let dotenv_path = clean(env_get("SHIYI_ENV_FILE"))
         .map(PathBuf::from)
         .unwrap_or_else(|| base_dir.join(".env"));
@@ -139,11 +136,17 @@ pub fn resolve_client_config_with<F: Fn(&str) -> Option<String>>(
             token: clean(overrides.token.clone()).or_else(|| get("SHIYI_TOKEN", "token")),
             namespace,
             resolve_timeout_ms: get_u64("SHIYI_TIMEOUT_MS", "resolve_timeout_ms"),
+            local_db_configured: get("SHIYI_DB", "db_path").is_some(),
             state_dir: base_dir.join("state"),
         }
     }
     #[cfg(feature = "local")]
     {
+        if let Some(url) = get("SHIYI_URL", "url") {
+            eprintln!(
+                "shiyi (local): ignoring remote url '{url}'; install the thin remote shiyi build to connect to a remote server"
+            );
+        }
         let db_path = overrides
             .db_path
             .clone()

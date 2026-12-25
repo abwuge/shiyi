@@ -3,6 +3,11 @@
 #[cfg(not(any(feature = "remote", feature = "local")))]
 compile_error!("shiyi requires either the `remote` (default) or `local` feature");
 
+#[cfg(all(feature = "remote", feature = "local"))]
+compile_error!(
+    "shiyi features `remote` and `local` are mutually exclusive; use --no-default-features --features local"
+);
+
 pub mod backend;
 pub mod config;
 pub mod hook;

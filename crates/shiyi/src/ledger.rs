@@ -1,14 +1,11 @@
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, fs, path::Path};
 
 use serde::{Deserialize, Serialize};
 use shiyi_proto::{
     ContextAction, ContextPlan, DirectiveLevel, EventKind, InvalidationEntry, PlannedItem,
     estimate_tokens,
 };
+use uuid::Uuid;
 
 const MAX_TRACKED_SESSIONS: usize = 64;
 
@@ -41,11 +38,12 @@ impl ClientLedgerState {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let tmp = PathBuf::from(format!("{}.tmp", path.display()));
+        let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), Uuid::now_v7()));
         if let Ok(bytes) = serde_json::to_vec(self)
             && fs::write(&tmp, bytes).is_ok()
+            && fs::rename(&tmp, path).is_err()
         {
-            let _ = fs::rename(&tmp, path);
+            let _ = fs::remove_file(&tmp);
         }
     }
 

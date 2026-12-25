@@ -13,8 +13,10 @@ use axum::{
 use serde_json::{Value, json};
 #[cfg(not(feature = "local"))]
 use shiyi::backend::{Backend, check_server_version};
+#[cfg(feature = "local")]
+use shiyi::config::parse_dotenv;
 use shiyi::{
-    config::{ClientConfigOverrides, parse_dotenv, resolve_client_config_with},
+    config::{ClientConfigOverrides, resolve_client_config_with},
     mcp_stdio::serve_stdio_io,
 };
 #[cfg(not(feature = "local"))]
@@ -41,27 +43,21 @@ fn seed_boot_rule(db: &std::path::Path) -> Arc<MemoryEngine> {
 #[tokio::test]
 async fn remote_config_stdio_reload_resolve_and_version_check() {
     let dir = tempdir().unwrap();
-    let p = parse_dotenv(
-        "# c\nexport SHIYI_TOKEN=\"tok\\\"1\\\\2\"\nSHIYI_NAMESPACE='work' # x\nSHIYI_TIMEOUT_MS=1200 # y\n",
-    );
-    assert_eq!(
-        (
-            p.get("SHIYI_TOKEN").map(String::as_str),
-            p.get("SHIYI_NAMESPACE").map(String::as_str),
-            p.get("SHIYI_TIMEOUT_MS").map(String::as_str)
-        ),
-        (Some("tok\"1\\2"), Some("work"), Some("1200"))
-    );
     let missing_err = serve_stdio_io(
         ClientConfigOverrides::default(),
-        env_map(&[("SHIYI_CONFIG_DIR", dir.path().to_str().unwrap())]),
+        env_map(&[
+            ("SHIYI_CONFIG_DIR", dir.path().to_str().unwrap()),
+            ("SHIYI_DB", "/tmp/local.db"),
+        ]),
         std::io::Cursor::new(""),
         &mut Vec::new(),
     )
     .await
     .unwrap_err();
-    assert!(missing_err.contains("remote server URL is not configured"));
-
+    assert!(
+        missing_err.contains("remote server URL is not configured")
+            && missing_err.contains("shiyi-local")
+    );
     let cfg_dir = dir.path().join("client");
     fs::create_dir_all(&cfg_dir).unwrap();
     let dotenv_path = cfg_dir.join(".env");
@@ -165,13 +161,23 @@ async fn remote_config_stdio_reload_resolve_and_version_check() {
     .unwrap();
     srv.abort();
 
-    // Offline new conversation reuses the shared ledger boot cache from prior sessions.
-    let offline = Backend::open(&composed, state_dir, false)
-        .unwrap()
+    // Offline new conversation reuses the shared ledger boot cache; non-boot events stay quiet.
+    let offline_backend = Backend::open(&composed, state_dir, false).unwrap();
+    let offline = offline_backend
         .resolve_and_pack("remote-sess-2", &ResolveContext::default(), boot_ev)
         .await;
-    assert!(offline.stale_cache);
-    assert!(offline.prompt_block.unwrap().contains("Commit locally"));
+    assert!(offline.stale_cache && offline.prompt_block.unwrap().contains("Commit locally"));
+    let offline_tool = offline_backend
+        .resolve_and_pack(
+            "remote-sess-2",
+            &ResolveContext::default(),
+            ResolveEvent {
+                kind: EventKind::ToolCall,
+                ..ResolveEvent::default()
+            },
+        )
+        .await;
+    assert!(offline_tool.prompt_block.is_none());
 
     let responses: Vec<Value> = String::from_utf8(out)
         .unwrap()
@@ -182,7 +188,6 @@ async fn remote_config_stdio_reload_resolve_and_version_check() {
         (responses.len(), responses[1]["result"]["isError"].as_bool()),
         (2, Some(false))
     );
-
     let warned = AtomicBool::new(false);
     assert!(check_server_version(Some(&format!("v{VERSION}")), &warned).is_none());
     assert!(
@@ -209,10 +214,16 @@ async fn stdio_local_standalone_serves_mcp_tools_embed_config_and_invocations() 
     )
     .unwrap();
 
-    let parsed = parse_dotenv("export SHIYI_NAMESPACE='work' # comment\n");
+    let parsed = parse_dotenv(
+        "# c\nexport SHIYI_TOKEN=\"tok\\\"1\\\\2\"\nSHIYI_NAMESPACE='work' # comment\nSHIYI_TIMEOUT_MS=1200 # y\n",
+    );
     assert_eq!(
-        parsed.get("SHIYI_NAMESPACE").map(String::as_str),
-        Some("work")
+        (
+            parsed.get("SHIYI_TOKEN").map(String::as_str),
+            parsed.get("SHIYI_NAMESPACE").map(String::as_str),
+            parsed.get("SHIYI_TIMEOUT_MS").map(String::as_str),
+        ),
+        (Some("tok\"1\\2"), Some("work"), Some("1200"))
     );
     let cfg = resolve_client_config_with(
         &ClientConfigOverrides::default(),
