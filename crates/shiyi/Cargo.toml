@@ -1,11 +1,15 @@
 [package]
-name = "shiyi-cli"
+name = "shiyi"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
 authors.workspace = true
-description = "Command-line interface for Shiyi (拾遗) memory operations"
+description = "Shiyi (拾遗) client CLI, lifecycle hook gateway, stdio MCP bridge, and dual-mode SDK"
+
+[lib]
+name = "shiyi"
+path = "src/lib.rs"
 
 [[bin]]
 name = "shiyi"
@@ -13,10 +17,15 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-shiyi-audit = { path = "../shiyi-audit" }
-shiyi-client = { path = "../shiyi-client" }
 shiyi-core = { path = "../shiyi-core" }
-shiyi-mcp = { path = "../shiyi-mcp" }
+thiserror.workspace = true
 tokio.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+tempfile = "3.20"

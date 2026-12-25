@@ -14,12 +14,11 @@ use axum::{
     routing::post,
 };
 use serde_json::{Value, json};
-use shiyi_core::MemoryEngine;
-use shiyi_mcp::{
+use shiyi::{
     config::{ClientConfigOverrides, parse_dotenv, resolve_client_config_with},
-    handle_mcp_request,
-    stdio::serve_stdio_io,
+    mcp_stdio::serve_stdio_io,
 };
+use shiyi_core::{MemoryEngine, mcp::handle_mcp_request};
 use tempfile::tempdir;
 
 fn env_map(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {

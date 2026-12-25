@@ -86,10 +86,9 @@ jobs:
           stage="shiyi-${{ matrix.target }}"
           mkdir -p "${stage}"
           cp "target/${{ matrix.target }}/release/shiyi" "${stage}/"
-          cp "target/${{ matrix.target }}/release/shiyi-hook" "${stage}/"
           cp "target/${{ matrix.target }}/release/shiyid" "${stage}/"
           cp LICENSE README.md "${stage}/"
-          tar -czf "${stage}.tar.gz" -C "${stage}" shiyi shiyi-hook shiyid LICENSE README.md
+          tar -czf "${stage}.tar.gz" -C "${stage}" shiyi shiyid LICENSE README.md
           if command -v sha256sum >/dev/null 2>&1; then
             sha256sum "${stage}.tar.gz" > "${stage}.tar.gz.sha256"
           else
@@ -103,7 +102,6 @@ jobs:
           $stage = "shiyi-${{ matrix.target }}"
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/shiyi.exe" "$stage/"
-          Copy-Item "target/${{ matrix.target }}/release/shiyi-hook.exe" "$stage/"
           Copy-Item "target/${{ matrix.target }}/release/shiyid.exe" "$stage/"
           Copy-Item LICENSE, README.md "$stage/"
           $archive = "$stage.zip"

@@ -20,15 +20,8 @@ from pathlib import Path
 
 PROD_LOC_BUDGETS: dict[str, int] = {
     "shiyi-core": 3000,
-    "shiyi-audit": 300,
+    "shiyi": 300,
     "shiyid": 1200,
-    "shiyi-oauth": 600,
-    "shiyi-telemetry": 450,
-    "shiyi-embed": 300,
-    "shiyi-mcp": 750,
-    "shiyi-client": 750,
-    "shiyi-hook-gw": 450,
-    "shiyi-cli": 300,
 }
 
 MAX_SINGLE_TEST_LOC = 160

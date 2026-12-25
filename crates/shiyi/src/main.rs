@@ -2,13 +2,17 @@ use std::{path::PathBuf, sync::Arc};
 
 use clap::{Parser, Subcommand};
 use serde::Serialize;
-use shiyi_client::{RemoteConfig, ShiyiClient};
+use shiyi::{
+    client::{RemoteConfig, ShiyiClient},
+    config::{ClientConfigOverrides, load_client_config},
+    hook::run_hook,
+    mcp_stdio::serve_stdio,
+};
 use shiyi_core::{
     ActorRole, BatchProposalRequest, ClaimDraft, ClaimKind, ClaimStatus, Conditions,
     DirectiveLevel, EventKind, EvidenceInput, MemoryEngine, ProposalInput, ProposalOp,
-    ResolveContext, ResolveEvent, Scope, SourceKind,
+    ResolveContext, ResolveEvent, Scope, SourceKind, audit::ORGANIZE_SKILL,
 };
-use shiyi_mcp::config::{ClientConfigOverrides, load_client_config};
 
 #[derive(Parser)]
 #[command(name = "shiyi", version = shiyi_core::VERSION, about = "Shiyi (拾遗) agent memory CLI")]
@@ -95,6 +99,14 @@ enum Cmd {
         #[arg(long)]
         undo_retention_days: Option<u64>,
     },
+    /// Handle an agent lifecycle hook event over stdin/stdout JSON
+    Hook {
+        #[arg(long, default_value = "antigravity")]
+        host: String,
+        #[arg(long, default_value_t = false)]
+        codex: bool,
+        event: Option<String>,
+    },
     /// Run a stdio MCP server backed by ~/.config/shiyi/client.json, .env, or local SQLite
     Mcp,
     Skill,
@@ -107,9 +119,16 @@ fn print_json(val: impl Serialize) {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let cli = Cli::parse();
-    if matches!(cli.cmd, Cmd::Skill) {
-        print!("{}", shiyi_audit::ORGANIZE_SKILL);
-        return;
+    match cli.cmd {
+        Cmd::Skill => {
+            print!("{ORGANIZE_SKILL}");
+            return;
+        }
+        Cmd::Hook { host, codex, event } => {
+            run_hook(&host, codex, event).await;
+            return;
+        }
+        _ => {}
     }
     let overrides = ClientConfigOverrides {
         url: cli.url,
@@ -119,7 +138,7 @@ async fn main() {
         timeout_ms: None,
     };
     if matches!(cli.cmd, Cmd::Mcp) {
-        if let Err(e) = shiyi_mcp::stdio::serve_stdio(overrides).await {
+        if let Err(e) = serve_stdio(overrides).await {
             eprintln!("shiyi mcp error: {e}");
             std::process::exit(1);
         }
@@ -289,6 +308,6 @@ async fn main() {
                 .await
                 .expect("maintain failed"),
         ),
-        Cmd::Mcp | Cmd::Skill => unreachable!(),
+        Cmd::Hook { .. } | Cmd::Mcp | Cmd::Skill => unreachable!(),
     }
 }

@@ -9,23 +9,19 @@ description = "Centralized HTTP/2, Streamable HTTP MCP, and ChatGPT OAuth 2.1 ed
 
 [dependencies]
 axum.workspace = true
+base64.workspace = true
 clap.workspace = true
+getrandom.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-shiyi-audit = { path = "../shiyi-audit" }
 shiyi-core = { path = "../shiyi-core" }
-shiyi-embed = { path = "../shiyi-embed" }
-shiyi-mcp = { path = "../shiyi-mcp" }
-shiyi-oauth = { path = "../shiyi-oauth" }
-shiyi-telemetry = { path = "../shiyi-telemetry" }
 subtle.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
+url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-base64.workspace = true
-reqwest.workspace = true
 tempfile = "3.20"
-url.workspace = true

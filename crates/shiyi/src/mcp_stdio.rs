@@ -6,12 +6,11 @@ use std::{
 
 use reqwest::Client;
 use serde_json::{Value, json};
-use shiyi_client::should_bypass_proxy;
-use shiyi_core::MemoryEngine;
+use shiyi_core::{MemoryEngine, mcp::handle_mcp_request};
 
 use crate::{
+    client::should_bypass_proxy,
     config::{ClientConfigOverrides, ResolvedClientConfig, resolve_client_config_with},
-    handle_mcp_request,
 };
 
 enum StdioBackend {

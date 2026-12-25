@@ -2,14 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::params;
-use serde::{Deserialize, Serialize};
-use shiyi_core::{
+use crate::{
     Claim, ClaimKind, ClaimStatus, DEFAULT_L0_TOKEN_BUDGET, DEFAULT_NAMESPACE, MemoryEngine,
     Result,
     retrieve::{CLAIM_SELECT_COLS, query_claims},
     text::{estimate_tokens, now_ms},
 };
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
 
 /// Canonical pure-English memory organization skill embedded directly in Shiyi binaries.
 pub const ORGANIZE_SKILL: &str = include_str!("../assets/SKILL.md");

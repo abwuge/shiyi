@@ -10,8 +10,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use sha2::{Digest, Sha256};
-use shiyi_oauth::OAuth;
 use subtle::ConstantTimeEq;
+
+use crate::oauth::OAuth;
 
 const RATE_PER_SEC: f64 = 40.0;
 const BURST: f64 = 80.0;

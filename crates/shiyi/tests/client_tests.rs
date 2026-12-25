@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use shiyi_client::{DeliveryStatus, OfflineOutbox, ShiyiClient};
+use shiyi::client::{DeliveryStatus, OfflineOutbox, ShiyiClient};
 use shiyi_core::{
     ActorRole, BatchProposalRequest, ClaimDraft, ClaimKind, Conditions, DirectiveLevel, EventKind,
     MemoryEngine, ProposalInput, ProposalOp, ResolveContext, ResolveEvent, Scope, SourceKind,

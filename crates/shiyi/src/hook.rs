@@ -7,9 +7,12 @@ use std::{
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use shiyi_client::{RemoteConfig, ShiyiClient};
 use shiyi_core::{ContextAction, EventKind, MemoryEngine, ResolveContext, ResolveEvent, Scope};
-use shiyi_mcp::config::{ClientConfigOverrides, home_shiyi_dir, load_client_config};
+
+use crate::{
+    client::{RemoteConfig, ShiyiClient},
+    config::{ClientConfigOverrides, home_shiyi_dir, load_client_config},
+};
 
 const SESSION_START_GUIDE: &str = include_str!("../assets/session_start.md");
 
@@ -63,25 +66,7 @@ struct ToolCallPayload {
     args: Value,
 }
 
-fn parse_cli_args() -> (HostKind, String) {
-    let (mut host, mut event_arg) = (HostKind::Antigravity, String::new());
-    let mut iter = env::args().skip(1);
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--host" if iter.next().is_some_and(|v| v.eq_ignore_ascii_case("codex")) => {
-                host = HostKind::Codex;
-            }
-            "--host" => {}
-            "--codex" => host = HostKind::Codex,
-            _ if event_arg.is_empty() => event_arg = arg,
-            _ => {}
-        }
-    }
-    (host, event_arg)
-}
-
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
+pub async fn run_hook(host_name: &str, codex: bool, event_arg: Option<String>) {
     if env::var("SHIYI_EXTRACTION_FORK").as_deref() == Ok("1") {
         println!("{{}}");
         return;
@@ -98,12 +83,15 @@ async fn main() {
         return;
     };
 
-    let (host, event_arg) = parse_cli_args();
-    let event_name = if event_arg.is_empty() {
-        input.hook_event_name.as_str()
+    let host = if codex || host_name.eq_ignore_ascii_case("codex") {
+        HostKind::Codex
     } else {
-        event_arg.as_str()
+        HostKind::Antigravity
     };
+    let event_name = event_arg
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(input.hook_event_name.as_str());
     let output = match build_client(&input) {
         Some((client, ns)) => dispatch_event(&client, &ns, host, event_name, &input).await,
         None => json!({}),

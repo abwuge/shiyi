@@ -1,4 +1,6 @@
 mod auth;
+mod embed;
+mod oauth;
 
 use std::{convert::Infallible, net::SocketAddr, path::PathBuf, sync::Arc, time::Instant};
 
@@ -19,19 +21,18 @@ use serde_json::{Value, json};
 use shiyi_core::{
     ActorRole, BatchProposalRequest, ClaimStatus, CoreError, DEFAULT_NAMESPACE, MemoryEngine,
     ResolveContext, ResolveEvent,
+    audit::{AuditOptions, audit_memory},
+    mcp::handle_mcp_request,
+    telemetry::{InvocationLogger, InvocationQuery, InvocationRecord, summarize_resolve_plan},
 };
 use tokio::sync::broadcast;
 use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 
-use shiyi_audit::{AuditOptions, audit_memory};
-use shiyi_embed::{EmbeddingConfig, OpenAiEmbedder};
-use shiyi_mcp::handle_mcp_request;
-use shiyi_oauth::{OAUTH_SCOPE, OAuth, random_token};
-use shiyi_telemetry::{
-    InvocationLogger, InvocationQuery, InvocationRecord, summarize_resolve_plan,
+use crate::{
+    auth::{AuthGuard, CallerIdentity},
+    embed::{EmbeddingConfig, OpenAiEmbedder},
+    oauth::{OAUTH_SCOPE, OAuth, random_token},
 };
-
-use crate::auth::{AuthGuard, CallerIdentity};
 
 #[derive(Parser)]
 #[command(name = "shiyid", version = shiyi_core::VERSION, about = "Centralized Shiyi (拾遗) memory server")]

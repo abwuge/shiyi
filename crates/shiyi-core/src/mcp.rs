@@ -1,18 +1,15 @@
-//! Shared MCP JSON-RPC handler, unified client config (.env + client.json), and stdio bridge.
-
-pub mod config;
-pub mod stdio;
+//! Shared MCP JSON-RPC handler for Shiyi (拾遗).
 
 use std::{sync::OnceLock, time::Instant};
 
 use serde_json::{Value, json};
-use shiyi_audit::{AuditOptions, ORGANIZE_SKILL, audit_memory};
-use shiyi_core::{
+
+use crate::{
     ActorRole, BatchProposalRequest, ClaimStatus, DEFAULT_NAMESPACE, MemoryEngine, ResolveContext,
-    ResolveEvent, text::now_ms,
-};
-use shiyi_telemetry::{
-    InvocationLogger, InvocationQuery, InvocationRecord, summarize_resolve_plan,
+    ResolveEvent,
+    audit::{AuditOptions, ORGANIZE_SKILL, audit_memory},
+    telemetry::{InvocationLogger, InvocationQuery, InvocationRecord, summarize_resolve_plan},
+    text::now_ms,
 };
 
 const MCP_INSTRUCTIONS: &str = include_str!("../assets/mcp_instructions.md");
@@ -36,7 +33,7 @@ pub fn handle_mcp_request(
         "initialize" => Ok(json!({
             "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-03-26"),
             "capabilities": { "tools": { "listChanged": false } },
-            "serverInfo": { "name": "shiyi", "version": shiyi_core::VERSION },
+            "serverInfo": { "name": "shiyi", "version": crate::VERSION },
             "instructions": MCP_INSTRUCTIONS
         })),
         "ping" => Ok(json!({})),

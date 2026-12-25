@@ -147,14 +147,14 @@ try {
     Expand-Archive -Path $archivePath -DestinationPath $extractDir -Force
 
     New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
-    foreach ($bin in @('shiyi.exe', 'shiyi-hook.exe', 'shiyid.exe')) {
+    foreach ($bin in @('shiyi.exe', 'shiyid.exe')) {
         $src = Join-Path $extractDir $bin
         if (-not (Test-Path $src)) {
             throw "Expected binary '$bin' missing from archive"
         }
         Copy-Item -Path $src -Destination (Join-Path $BinDir $bin) -Force
     }
-    Write-Host "Installed shiyi.exe, shiyi-hook.exe, and shiyid.exe to $BinDir"
+    Write-Host "Installed shiyi.exe and shiyid.exe to $BinDir"
     Ensure-UserPath -Dir $BinDir
 
     if ($Url) {
@@ -184,7 +184,7 @@ try {
         Write-Warning "Token was provided without -Url and no saved URL exists in $cfgPath; token was not written."
     }
 
-    $hookBin = Join-Path $BinDir 'shiyi-hook.exe'
+    $shiyiBin = Join-Path $BinDir 'shiyi.exe'
 
     if ($Client -eq 'antigravity') {
         $pluginDir = Join-Path $HOME '.gemini\config\plugins\shiyi'
@@ -198,18 +198,17 @@ try {
 
         $hooksJson = [ordered]@{
             'shiyi-memory' = [ordered]@{
-                SessionStart  = @([ordered]@{ type = 'command'; command = "`"$hookBin`" SessionStart"; timeout = 5 })
-                PreInvocation = @([ordered]@{ type = 'command'; command = "`"$hookBin`" PreInvocation"; timeout = 5 })
-                PreToolUse    = @([ordered]@{ matcher = '*'; hooks = @([ordered]@{ type = 'command'; command = "`"$hookBin`" PreToolUse"; timeout = 5 }) })
-                PostToolUse   = @([ordered]@{ matcher = '*'; hooks = @([ordered]@{ type = 'command'; command = "`"$hookBin`" PostToolUse"; timeout = 5 }) })
-                Stop          = @([ordered]@{ type = 'command'; command = "`"$hookBin`" Stop"; timeout = 5 })
+                SessionStart  = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook SessionStart"; timeout = 5 })
+                PreInvocation = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook PreInvocation"; timeout = 5 })
+                PreToolUse    = @([ordered]@{ matcher = '*'; hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook PreToolUse"; timeout = 5 }) })
+                PostToolUse   = @([ordered]@{ matcher = '*'; hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook PostToolUse"; timeout = 5 }) })
+                Stop          = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook Stop"; timeout = 5 })
             }
         } | ConvertTo-Json -Depth 8
         Write-Utf8File -Path (Join-Path $pluginDir 'hooks.json') -Content ($hooksJson + "`n")
 
         $skillDir = Join-Path $pluginDir 'skills\shiyi-memory-organize'
         New-Item -ItemType Directory -Path $skillDir -Force | Out-Null
-        $shiyiBin = Join-Path $BinDir 'shiyi.exe'
         $skillText = ((& $shiyiBin skill) -join "`n") + "`n"
         Write-Utf8File -Path (Join-Path $skillDir 'SKILL.md') -Content $skillText
 
@@ -225,17 +224,17 @@ try {
         New-Item -ItemType Directory -Path $codexDir -Force | Out-Null
         $hooksPath = Join-Path $codexDir 'hooks.json'
 
-        if ((Test-Path $hooksPath) -and -not $Force -and -not (Select-String -Path $hooksPath -Pattern 'shiyi-hook' -Quiet)) {
+        if ((Test-Path $hooksPath) -and -not $Force -and -not (Select-String -Path $hooksPath -Pattern 'shiyi-hook|shiyi hook' -Quiet)) {
             Write-Warning "Skipped $hooksPath because it already exists without Shiyi hooks (pass -Force to overwrite)."
         } else {
             $codexHooks = [ordered]@{
                 description = 'Shiyi (拾遗) proactive memory hooks for OpenAI Codex'
                 hooks       = [ordered]@{
-                    SessionStart     = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$hookBin`" --host codex SessionStart"; timeout = 5 }) })
-                    UserPromptSubmit = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$hookBin`" --host codex UserPromptSubmit"; timeout = 5 }) })
-                    PreToolUse       = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$hookBin`" --host codex PreToolUse"; timeout = 5; includeWorkspaceRoots = $true }) })
-                    PostToolUse      = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$hookBin`" --host codex PostToolUse"; timeout = 5; includeWorkspaceRoots = $true }) })
-                    Stop             = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$hookBin`" --host codex Stop"; timeout = 5 }) })
+                    SessionStart     = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook --host codex SessionStart"; timeout = 5 }) })
+                    UserPromptSubmit = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook --host codex UserPromptSubmit"; timeout = 5 }) })
+                    PreToolUse       = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook --host codex PreToolUse"; timeout = 5; includeWorkspaceRoots = $true }) })
+                    PostToolUse      = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook --host codex PostToolUse"; timeout = 5; includeWorkspaceRoots = $true }) })
+                    Stop             = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook --host codex Stop"; timeout = 5 }) })
                 }
             } | ConvertTo-Json -Depth 8
             Write-Utf8File -Path $hooksPath -Content ($codexHooks + "`n")
@@ -244,7 +243,6 @@ try {
 
         $skillDir = Join-Path $codexDir 'skills\shiyi-memory-organize'
         New-Item -ItemType Directory -Path $skillDir -Force | Out-Null
-        $shiyiBin = Join-Path $BinDir 'shiyi.exe'
         $skillText = ((& $shiyiBin skill) -join "`n") + "`n"
         Write-Utf8File -Path (Join-Path $skillDir 'SKILL.md') -Content $skillText
         Write-Host "Installed Codex memory-organize skill in $skillDir"

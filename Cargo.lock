@@ -1174,33 +1174,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "shiyi-audit"
+name = "shiyi"
 version = "0.0.0-dev"
 dependencies = [
- "rusqlite",
- "serde",
- "serde_json",
- "shiyi-core",
-]
-
-[[package]]
-name = "shiyi-cli"
-version = "0.0.0-dev"
-dependencies = [
+ "axum",
  "clap",
- "serde",
- "serde_json",
- "shiyi-audit",
- "shiyi-client",
- "shiyi-core",
- "shiyi-mcp",
- "tokio",
-]
-
-[[package]]
-name = "shiyi-client"
-version = "0.0.0-dev"
-dependencies = [
  "reqwest",
  "serde",
  "serde_json",
@@ -1226,86 +1204,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "shiyi-embed"
-version = "0.0.0-dev"
-dependencies = [
- "reqwest",
- "serde",
- "serde_json",
- "shiyi-core",
- "tokio",
-]
-
-[[package]]
-name = "shiyi-hook-gw"
-version = "0.0.0-dev"
-dependencies = [
- "serde",
- "serde_json",
- "shiyi-client",
- "shiyi-core",
- "shiyi-mcp",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "shiyi-mcp"
-version = "0.0.0-dev"
-dependencies = [
- "axum",
- "reqwest",
- "serde",
- "serde_json",
- "shiyi-audit",
- "shiyi-client",
- "shiyi-core",
- "shiyi-telemetry",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "shiyi-oauth"
-version = "0.0.0-dev"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "getrandom 0.3.4",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "url",
-]
-
-[[package]]
-name = "shiyi-telemetry"
-version = "0.0.0-dev"
-dependencies = [
- "rusqlite",
- "serde",
- "serde_json",
- "shiyi-core",
-]
-
-[[package]]
 name = "shiyid"
 version = "0.0.0-dev"
 dependencies = [
  "axum",
  "base64 0.22.1",
  "clap",
+ "getrandom 0.3.4",
  "reqwest",
  "serde",
  "serde_json",
  "sha2",
- "shiyi-audit",
  "shiyi-core",
- "shiyi-embed",
- "shiyi-mcp",
- "shiyi-oauth",
- "shiyi-telemetry",
  "subtle",
  "tempfile",
  "tokio",

@@ -17,12 +17,12 @@ Paste this prompt into your AI coding agent:
 
 > Set up Shiyi (https://github.com/abwuge/shiyi) as my long-term memory system.
 > - Ask whether I want local embedded SQLite mode or a self-hosted `shiyid` server (`ghcr.io/abwuge/shiyi` or the `shiyid` binary).
-> - Run `scripts/install.sh` (macOS/Linux) or `scripts/install.ps1` (Windows) to install `shiyi`, `shiyi-hook`, and `shiyid`, and configure my current client (Streamable HTTP MCP `/mcp`, plus lifecycle hooks if supported).
+> - Run `scripts/install.sh` (macOS/Linux) or `scripts/install.ps1` (Windows) to install `shiyi` and `shiyid`, and configure my current client (stdio MCP `shiyi mcp`, plus lifecycle hooks if supported).
 > - If deploying a server, initialize `SHIYI_API_TOKEN` and `SHIYI_OAUTH_PASSWORD` with `shiyid init` and ask before configuring optional embeddings or reverse-proxy settings.
 
 ### Option B: Install Script
 
-Install `shiyi`, `shiyi-hook`, and `shiyid` from the latest [GitHub Release](https://github.com/abwuge/shiyi/releases):
+Install `shiyi` and `shiyid` from the latest [GitHub Release](https://github.com/abwuge/shiyi/releases):
 
 **macOS (Apple Silicon) / Linux:**
 
@@ -93,12 +93,12 @@ Install and configure a hook client (`-Client antigravity` or `-Client codex`) o
 
 ### 2. Hook-Protocol-Compatible Clients
 
-Clients with command-based lifecycle hooks (`SessionStart`, `PreInvocation` / `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`) pair `shiyi-hook` with `shiyi mcp` for automatic startup memory guidelines and L0/L1 context injection, tool-error diagnostics, and `user_explicit` hard-blocking on `PreToolUse`:
+Clients with command-based lifecycle hooks (`SessionStart`, `PreInvocation` / `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`) pair `shiyi hook` with `shiyi mcp` for automatic startup memory guidelines and L0/L1 context injection, tool-error diagnostics, and `user_explicit` hard-blocking on `PreToolUse`:
 
 - **Antigravity** (`clients/antigravity/`): Native plugin bundling lifecycle hooks, `shiyi mcp` stdio config, and the built-in `shiyi-memory-organize` skill.
-- **Codex** (`clients/codex/`): `shiyi-hook --host codex` with `~/.codex/hooks.json`, built-in `shiyi-memory-organize` skill, and `shiyi mcp` stdio config ([clients/codex/README.md](clients/codex/README.md)).
+- **Codex** (`clients/codex/`): `shiyi hook --host codex` with `~/.codex/hooks.json`, built-in `shiyi-memory-organize` skill, and `shiyi mcp` stdio config ([clients/codex/README.md](clients/codex/README.md)).
 
-Both `shiyi-hook` and `shiyi mcp` share the same Shiyi client config (`client.json` / `.env`) and work against either a remote `shiyid` server or a local embedded SQLite database.
+Both `shiyi hook` and `shiyi mcp` share the same Shiyi client config (`client.json` / `.env`) and work against either a remote `shiyid` server or a local embedded SQLite database.
 
 ## Trust and Lifecycle Boundaries
 

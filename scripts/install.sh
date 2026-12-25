@@ -352,12 +352,12 @@ install_binaries() {
 
   tar -xzf "${TMP_DIR}/${archive_name}" -C "${TMP_DIR}"
   mkdir -p "$BIN_DIR"
-  for bin in shiyi shiyi-hook shiyid; do
+  for bin in shiyi shiyid; do
     [ -f "${TMP_DIR}/${bin}" ] || die "Expected binary '${bin}' missing from archive"
     cp "${TMP_DIR}/${bin}" "${BIN_DIR}/${bin}"
     chmod 0755 "${BIN_DIR}/${bin}"
   done
-  printf 'Installed shiyi, shiyi-hook, and shiyid to %s\n' "$BIN_DIR"
+  printf 'Installed shiyi and shiyid to %s\n' "$BIN_DIR"
 }
 
 write_client_config() {
@@ -413,7 +413,7 @@ EOF
 configure_antigravity() {
   plugin_dir="${HOME}/.gemini/config/plugins/shiyi"
   mkdir -p "${plugin_dir}"
-  hook_bin="$(json_escape "${BIN_DIR}/shiyi-hook")"
+  shiyi_bin="$(json_escape "${BIN_DIR}/shiyi")"
 
   cat > "${plugin_dir}/plugin.json" <<'EOF'
 {
@@ -430,14 +430,14 @@ EOF
     "SessionStart": [
       {
         "type": "command",
-        "command": "${hook_bin} SessionStart",
+        "command": "${shiyi_bin} hook SessionStart",
         "timeout": 5
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "${hook_bin} PreInvocation",
+        "command": "${shiyi_bin} hook PreInvocation",
         "timeout": 5
       }
     ],
@@ -447,7 +447,7 @@ EOF
         "hooks": [
           {
             "type": "command",
-            "command": "${hook_bin} PreToolUse",
+            "command": "${shiyi_bin} hook PreToolUse",
             "timeout": 5
           }
         ]
@@ -459,7 +459,7 @@ EOF
         "hooks": [
           {
             "type": "command",
-            "command": "${hook_bin} PostToolUse",
+            "command": "${shiyi_bin} hook PostToolUse",
             "timeout": 5
           }
         ]
@@ -468,7 +468,7 @@ EOF
     "Stop": [
       {
         "type": "command",
-        "command": "${hook_bin} Stop",
+        "command": "${shiyi_bin} hook Stop",
         "timeout": 5
       }
     ]
@@ -480,7 +480,6 @@ EOF
   mkdir -p "${skill_dir}"
   "${BIN_DIR}/shiyi" skill > "${skill_dir}/SKILL.md"
 
-  shiyi_bin="$(json_escape "${BIN_DIR}/shiyi")"
   cat > "${plugin_dir}/mcp_config.json" <<EOF
 {
   "mcpServers": {
@@ -501,9 +500,9 @@ configure_codex() {
   codex_dir="${HOME}/.codex"
   mkdir -p "$codex_dir"
   hooks_path="${codex_dir}/hooks.json"
-  hook_bin="$(json_escape "${BIN_DIR}/shiyi-hook")"
+  shiyi_bin="$(json_escape "${BIN_DIR}/shiyi")"
 
-  if [ -f "$hooks_path" ] && [ "$FORCE" -ne 1 ] && ! grep -q 'shiyi-hook' "$hooks_path"; then
+  if [ -f "$hooks_path" ] && [ "$FORCE" -ne 1 ] && ! grep -qE 'shiyi-hook|shiyi hook' "$hooks_path"; then
     printf 'Skipped %s because it already exists without Shiyi hooks (pass --force to overwrite).\n' "$hooks_path" >&2
   else
     cat > "$hooks_path" <<EOF
@@ -515,7 +514,7 @@ configure_codex() {
         "hooks": [
           {
             "type": "command",
-            "command": "${hook_bin} --host codex SessionStart",
+            "command": "${shiyi_bin} hook --host codex SessionStart",
             "timeout": 5
           }
         ]
@@ -526,7 +525,7 @@ configure_codex() {
         "hooks": [
           {
             "type": "command",
-            "command": "${hook_bin} --host codex UserPromptSubmit",
+            "command": "${shiyi_bin} hook --host codex UserPromptSubmit",
             "timeout": 5
           }
         ]
@@ -537,7 +536,7 @@ configure_codex() {
         "hooks": [
           {
             "type": "command",
-            "command": "${hook_bin} --host codex PreToolUse",
+            "command": "${shiyi_bin} hook --host codex PreToolUse",
             "timeout": 5,
             "includeWorkspaceRoots": true
           }
@@ -549,7 +548,7 @@ configure_codex() {
         "hooks": [
           {
             "type": "command",
-            "command": "${hook_bin} --host codex PostToolUse",
+            "command": "${shiyi_bin} hook --host codex PostToolUse",
             "timeout": 5,
             "includeWorkspaceRoots": true
           }
@@ -561,7 +560,7 @@ configure_codex() {
         "hooks": [
           {
             "type": "command",
-            "command": "${hook_bin} --host codex Stop",
+            "command": "${shiyi_bin} hook --host codex Stop",
             "timeout": 5
           }
         ]
@@ -582,7 +581,6 @@ EOF
   if [ -f "$cfg_toml" ] && grep -q '^\[mcp_servers\.shiyi\]' "$cfg_toml"; then
     printf 'Codex MCP entry [mcp_servers.shiyi] already exists in %s; left unchanged.\n' "$cfg_toml"
   else
-    shiyi_bin="$(json_escape "${BIN_DIR}/shiyi")"
     {
       printf '\n[mcp_servers.shiyi]\n'
       printf 'command = "%s"\n' "$shiyi_bin"

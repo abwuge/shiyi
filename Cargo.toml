@@ -2,15 +2,8 @@
 resolver = "2"
 members = [
     "crates/shiyi-core",
-    "crates/shiyi-audit",
-    "crates/shiyi-client",
-    "crates/shiyi-oauth",
-    "crates/shiyi-telemetry",
-    "crates/shiyi-embed",
-    "crates/shiyi-mcp",
+    "crates/shiyi",
     "crates/shiyid",
-    "crates/shiyi-hook-gw",
-    "crates/shiyi-cli",
 ]
 
 [workspace.package]

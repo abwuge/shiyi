@@ -1,9 +1,9 @@
 use std::{collections::BTreeMap, path::Path, sync::Mutex};
 
+use crate::{ContextPlan, redact_secrets, text::now_ms};
 use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use shiyi_core::{ContextPlan, redact_secrets, text::now_ms};
 
 const DEFAULT_MAX_ROWS: usize = 100_000;
 const MAX_TEXT_CHARS: usize = 500;

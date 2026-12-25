@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "shiyi-hook --host codex SessionStart",
+            "command": "shiyi hook --host codex SessionStart",
             "timeout": 5
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "shiyi-hook --host codex UserPromptSubmit",
+            "command": "shiyi hook --host codex UserPromptSubmit",
             "timeout": 5
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "shiyi-hook --host codex PreToolUse",
+            "command": "shiyi hook --host codex PreToolUse",
             "timeout": 5,
             "includeWorkspaceRoots": true
           }
@@ -40,7 +40,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "shiyi-hook --host codex PostToolUse",
+            "command": "shiyi hook --host codex PostToolUse",
             "timeout": 5,
             "includeWorkspaceRoots": true
           }
@@ -52,7 +52,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "shiyi-hook --host codex Stop",
+            "command": "shiyi hook --host codex Stop",
             "timeout": 5
           }
         ]

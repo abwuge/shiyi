@@ -3,14 +3,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "shiyi-hook SessionStart",
+        "command": "shiyi hook SessionStart",
         "timeout": 5
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "shiyi-hook PreInvocation",
+        "command": "shiyi hook PreInvocation",
         "timeout": 5
       }
     ],
@@ -20,7 +20,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "shiyi-hook PreToolUse",
+            "command": "shiyi hook PreToolUse",
             "timeout": 5
           }
         ]
@@ -32,7 +32,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "shiyi-hook PostToolUse",
+            "command": "shiyi hook PostToolUse",
             "timeout": 5
           }
         ]
@@ -41,7 +41,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "shiyi-hook Stop",
+        "command": "shiyi hook Stop",
         "timeout": 5
       }
     ]

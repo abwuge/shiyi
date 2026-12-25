@@ -15,8 +15,9 @@ fn run_hook(
     payload: &Value,
     extra_env: &[(&str, &str)],
 ) -> Value {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_shiyi-hook"));
-    cmd.args(extra_args)
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_shiyi"));
+    cmd.arg("hook")
+        .args(extra_args)
         .arg(event)
         .env("HOME", db.parent().unwrap())
         .env("SHIYI_DB", db)
@@ -28,7 +29,7 @@ fn run_hook(
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
-    let mut child = cmd.spawn().expect("spawn shiyi-hook");
+    let mut child = cmd.spawn().expect("spawn shiyi hook");
     child
         .stdin
         .as_mut()

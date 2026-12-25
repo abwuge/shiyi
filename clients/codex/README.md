@@ -4,7 +4,7 @@ Shiyi integrates with Codex CLI via both **lifecycle hooks** (`~/.codex/hooks.js
 
 ## 1. Install Binaries and Client Config
 
-Place `shiyi` and `shiyi-hook` on `PATH` (for example `~/.local/bin/`), then create `~/.config/shiyi/client.json` (mode `0600`):
+Place `shiyi` on `PATH` (for example `~/.local/bin/`), then create `~/.config/shiyi/client.json` (mode `0600`):
 
 ```json
 {
@@ -19,7 +19,7 @@ Alternatively, store `SHIYI_TOKEN` (and optionally `SHIYI_URL`) in `~/.config/sh
 
 ## 2. Enable Hooks
 
-Copy `clients/codex/hooks.json` to `~/.codex/hooks.json` (using full binary path such as `~/.local/bin/shiyi-hook` if `~/.local/bin` is not in Codex's non-interactive `PATH`).
+Copy `clients/codex/hooks.json` to `~/.codex/hooks.json` (using full binary path such as `~/.local/bin/shiyi hook` if `~/.local/bin` is not in Codex's non-interactive `PATH`).
 
 ## 3. Configure MCP (`shiyi mcp`)
 

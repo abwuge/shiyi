@@ -1,8 +1,11 @@
 //! Shiyi (拾遗) synchronous core memory engine.
 
+pub mod audit;
+pub mod mcp;
 pub mod retrieve;
 pub mod schema;
 pub mod store;
+pub mod telemetry;
 pub mod text;
 pub mod types;
 

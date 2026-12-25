@@ -3,7 +3,7 @@ use std::{collections::VecDeque, path::Path};
 use serde::{Deserialize, Serialize};
 use shiyi_core::{BatchProposalRequest, ProposalOp, SourceKind};
 
-use crate::ledger::{load_json_or_default, save_json_atomic};
+use super::ledger::{load_json_or_default, save_json_atomic};
 
 const MAX_OUTBOX_ITEMS: usize = 128;
 
