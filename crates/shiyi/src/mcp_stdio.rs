@@ -1,9 +1,9 @@
-#[cfg(not(feature = "local"))]
-use std::time::Duration;
 use std::{
     env,
     io::{self, BufRead, Write},
 };
+#[cfg(not(feature = "local"))]
+use std::{sync::atomic::AtomicBool, time::Duration};
 
 #[cfg(not(feature = "local"))]
 use reqwest::Client;
@@ -16,7 +16,7 @@ use shiyi_core::redact_secrets;
 #[cfg(feature = "local")]
 use crate::client::open_local_runtime;
 #[cfg(not(feature = "local"))]
-use crate::client::should_bypass_proxy;
+use crate::client::{VERSION_HEADER, check_server_version, should_bypass_proxy};
 use crate::config::{ClientConfigOverrides, resolve_client_config_with};
 
 fn rpc_error(id: Option<Value>, code: i64, msg: impl Into<String>) -> Value {
@@ -40,7 +40,7 @@ async fn post_remote(
     url: &str,
     tok: Option<&str>,
     body: &Value,
-) -> Result<(u16, String), String> {
+) -> Result<(u16, Option<String>, String), String> {
     let mut req = http
         .post(format!("{url}/mcp"))
         .header("Accept", "application/json, text/event-stream")
@@ -52,8 +52,14 @@ async fn post_remote(
         .send()
         .await
         .map_err(|e| format!("remote mcp request failed: {e}"))?;
+    let srv_ver = resp
+        .headers()
+        .get(VERSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
     Ok((
         resp.status().as_u16(),
+        srv_ver,
         resp.text().await.unwrap_or_default(),
     ))
 }
@@ -110,12 +116,12 @@ pub async fn serve_stdio_io<F: Fn(&str) -> Option<String>, R: BufRead, W: Write>
     let cfg = resolve_client_config_with(&overrides, &env_get);
 
     #[cfg(not(feature = "local"))]
-    let (mut http, mut url, mut token) = {
+    let (mut http, mut url, mut token, version_warned) = {
         let u = cfg.url.ok_or_else(|| {
             "remote server URL is not configured (set url in ~/.config/shiyi/client.json, ~/.config/shiyi/.env, SHIYI_URL, or --url)"
                 .to_string()
         })?;
-        (build_http(&u)?, u, cfg.token)
+        (build_http(&u)?, u, cfg.token, AtomicBool::new(false))
     };
 
     #[cfg(feature = "local")]
@@ -145,7 +151,7 @@ pub async fn serve_stdio_io<F: Fn(&str) -> Option<String>, R: BufRead, W: Write>
                         }
                         let id = body.get("id").cloned();
                         let mut res = post_remote(&http, &url, token.as_deref(), &body).await;
-                        if matches!(res, Ok((401, _))) {
+                        if matches!(res, Ok((401, _, _))) {
                             let fresh = resolve_client_config_with(&overrides, &env_get);
                             if let Some(new_url) = fresh.url
                                 && (new_url != url || fresh.token != token)
@@ -156,21 +162,41 @@ pub async fn serve_stdio_io<F: Fn(&str) -> Option<String>, R: BufRead, W: Write>
                             }
                         }
                         match res {
-                            Ok((202 | 204, _)) => None,
-                            Ok((200..=299, text)) => match parse_remote_response(&text) {
-                                Ok(v) => v,
-                                Err(e) => {
-                                    eprintln!("shiyi mcp: {e}");
-                                    id.map(|i| rpc_error(Some(i), -32000, e))
+                            Ok((status, srv_ver, text)) => {
+                                if let Some(w) =
+                                    check_server_version(srv_ver.as_deref(), &version_warned)
+                                {
+                                    eprintln!("{w}");
                                 }
-                            },
-                            Ok((status, text)) => {
-                                let err = format!(
-                                    "remote server returned HTTP {status}: {}",
-                                    text.trim()
-                                );
-                                eprintln!("shiyi mcp: {err}");
-                                id.map(|i| rpc_error(Some(i), -32000, err))
+                                match status {
+                                    202 | 204 => None,
+                                    200..=299 => match parse_remote_response(&text) {
+                                        Ok(v) => {
+                                            if let Some(w) = check_server_version(
+                                                v.as_ref().and_then(|r| {
+                                                    r.pointer("/result/serverInfo/version")
+                                                        .and_then(Value::as_str)
+                                                }),
+                                                &version_warned,
+                                            ) {
+                                                eprintln!("{w}");
+                                            }
+                                            v
+                                        }
+                                        Err(e) => {
+                                            eprintln!("shiyi mcp: {e}");
+                                            id.map(|i| rpc_error(Some(i), -32000, e))
+                                        }
+                                    },
+                                    _ => {
+                                        let err = format!(
+                                            "remote server returned HTTP {status}: {}",
+                                            text.trim()
+                                        );
+                                        eprintln!("shiyi mcp: {err}");
+                                        id.map(|i| rpc_error(Some(i), -32000, err))
+                                    }
+                                }
                             }
                             Err(e) => {
                                 eprintln!("shiyi mcp: {e}");

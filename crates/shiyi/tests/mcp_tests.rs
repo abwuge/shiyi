@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fs};
 use std::{
     io::{self, BufRead, Read},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::AtomicBool},
 };
 
 #[cfg(not(feature = "local"))]
@@ -15,6 +15,8 @@ use axum::{
     routing::post,
 };
 use serde_json::{Value, json};
+#[cfg(not(feature = "local"))]
+use shiyi::client::check_server_version;
 use shiyi::{
     config::{ClientConfigOverrides, parse_dotenv, resolve_client_config_with},
     mcp_stdio::serve_stdio_io,
@@ -220,6 +222,13 @@ async fn stdio_remote_forwards_bearer_token_redacts_and_hot_reloads_on_401() {
     assert!(responses[0]["result"].is_object());
     assert_eq!(responses[1]["id"], 2);
     assert_eq!(responses[1]["result"]["isError"], false);
+
+    // Version mismatch warns once and normalizes leading 'v'.
+    let warned = AtomicBool::new(false);
+    assert!(check_server_version(Some(&format!("v{}", shiyi_core::VERSION)), &warned).is_none());
+    let msg = check_server_version(Some("9.9.9"), &warned).unwrap();
+    assert!(msg.contains("9.9.9") && msg.contains(shiyi_core::VERSION));
+    assert!(check_server_version(Some("9.9.9"), &warned).is_none());
 }
 
 #[cfg(feature = "local")]

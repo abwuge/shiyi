@@ -5,6 +5,7 @@ pub mod ledger;
 #[cfg(not(feature = "local"))]
 use std::{
     net::IpAddr,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 use std::{
@@ -142,6 +143,21 @@ pub fn open_local_runtime(
     Ok((engine, invocations))
 }
 
+#[cfg(not(feature = "local"))]
+pub const VERSION_HEADER: &str = "x-shiyi-version";
+
+#[cfg(not(feature = "local"))]
+pub fn check_server_version(server_version: Option<&str>, warned: &AtomicBool) -> Option<String> {
+    let srv = server_version?.trim().trim_start_matches('v');
+    let cli = shiyi_core::VERSION.trim().trim_start_matches('v');
+    if srv.is_empty() || srv == cli || warned.swap(true, Ordering::Relaxed) {
+        return None;
+    }
+    Some(format!(
+        "shiyi warning: client version ({cli}) does not match server version ({srv}); upgrade client or server to match"
+    ))
+}
+
 pub struct ShiyiClient {
     #[cfg(not(feature = "local"))]
     http: Client,
@@ -149,6 +165,8 @@ pub struct ShiyiClient {
     cfg: RemoteConfig,
     #[cfg(not(feature = "local"))]
     breaker: Mutex<CircuitBreaker>,
+    #[cfg(not(feature = "local"))]
+    version_warned: AtomicBool,
     #[cfg(feature = "local")]
     engine: Arc<MemoryEngine>,
     #[cfg(feature = "local")]
@@ -190,6 +208,7 @@ impl ShiyiClient {
             http: b.build()?,
             cfg,
             breaker: Mutex::new(CircuitBreaker::default()),
+            version_warned: AtomicBool::new(false),
             ledger_path,
             ledger,
         })
@@ -219,6 +238,14 @@ impl ShiyiClient {
         }
         match req.send().await {
             Ok(resp) if resp.status().is_success() => {
+                if let Some(w) = check_server_version(
+                    resp.headers()
+                        .get(VERSION_HEADER)
+                        .and_then(|v| v.to_str().ok()),
+                    &self.version_warned,
+                ) {
+                    eprintln!("{w}");
+                }
                 lock(&self.breaker).ok();
                 let val: Value = resp.json().await?;
                 if let Some(err) = val.get("error") {

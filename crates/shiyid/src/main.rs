@@ -6,7 +6,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, Request, State},
-    http::StatusCode,
+    http::{HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -175,6 +175,7 @@ async fn serve(a: ServeArgs) {
     if let Some(o) = oauth {
         app = app.merge(o.router());
     }
+    let app = app.layer(middleware::from_fn(add_version_header));
     let listener = tokio::net::TcpListener::bind(a.listen).await.expect("bind");
     eprintln!(
         "shiyid listening on {} (oauth={oauth_enabled}, embedding={}, invocation_log={inv_on})",
@@ -187,6 +188,14 @@ async fn serve(a: ServeArgs) {
         })
         .await
         .expect("serve");
+}
+
+async fn add_version_header(req: Request, next: Next) -> Response {
+    let mut resp = next.run(req).await;
+    if let Ok(v) = HeaderValue::from_str(shiyi_core::VERSION) {
+        resp.headers_mut().insert("x-shiyi-version", v);
+    }
+    resp
 }
 
 async fn require_auth(State(s): State<Arc<AppState>>, mut req: Request, next: Next) -> Response {

@@ -253,6 +253,10 @@ async fn mcp_discovery_challenge_and_tools_list_expose_oauth_and_schemas() {
         .await
         .unwrap();
     assert_eq!(unauth.status(), 401);
+    assert_eq!(
+        unauth.headers()["x-shiyi-version"].to_str().unwrap(),
+        shiyi_core::VERSION
+    );
     assert!(
         unauth.headers()["www-authenticate"]
             .to_str()
