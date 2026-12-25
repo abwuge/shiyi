@@ -1211,7 +1211,6 @@ name = "shiyi-proto"
 version = "0.0.0-dev"
 dependencies = [
  "serde",
- "serde_json",
 ]
 
 [[package]]

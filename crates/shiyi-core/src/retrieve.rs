@@ -6,9 +6,75 @@ use crate::{
     Claim, ClaimKind, ClaimStatus, Conditions, ContextAction, ContextPlan, CoreExplainEntry,
     CoreExplainReport, DEFAULT_L0_TOKEN_BUDGET, DEFAULT_TOTAL_TOKEN_BUDGET, DirectiveLevel,
     EventKind, InvalidationEntry, MAX_L0_TOKEN_BUDGET, PlannedItem, ResolveContext, ResolveEvent,
-    Result, SourceKind, estimate_tokens,
+    Result, Scope, SourceKind, estimate_tokens,
     text::{build_fts_query, cosine_i8, extract_search_tokens, glob_match, now_ms},
 };
+
+fn scope_fields(s: &Scope) -> [&Option<String>; 3] {
+    [&s.project, &s.workspace, &s.agent]
+}
+
+fn scope_specificity(s: &Scope) -> u8 {
+    scope_fields(s).into_iter().filter(|f| f.is_some()).count() as u8
+}
+
+pub(crate) fn scope_is_wider_than(next: &Scope, other: &Scope) -> bool {
+    next.namespace != other.namespace
+        || scope_fields(next)
+            .into_iter()
+            .zip(scope_fields(other))
+            .any(|(n, p)| match (n, p) {
+                (None, Some(_)) => true,
+                (Some(a), Some(b)) => a != b,
+                _ => false,
+            })
+}
+
+fn scope_matches_request(claim: &Scope, req: &Scope) -> bool {
+    claim.namespace == req.namespace
+        && scope_fields(claim)
+            .into_iter()
+            .zip(scope_fields(req))
+            .all(|(c, r)| c.as_ref().is_none_or(|v| r.as_deref() == Some(v.as_str())))
+}
+
+fn parse_claim_kind(s: &str) -> ClaimKind {
+    match s {
+        "rule" => ClaimKind::Rule,
+        "preference" => ClaimKind::Preference,
+        "troubleshooting" => ClaimKind::Troubleshooting,
+        "decision" => ClaimKind::Decision,
+        "episode" => ClaimKind::Episode,
+        _ => ClaimKind::Fact,
+    }
+}
+
+fn parse_claim_status(s: &str) -> ClaimStatus {
+    match s {
+        "active" => ClaimStatus::Active,
+        "superseded" => ClaimStatus::Superseded,
+        "conflicted" => ClaimStatus::Conflicted,
+        "revoked" => ClaimStatus::Revoked,
+        "purged" => ClaimStatus::Purged,
+        _ => ClaimStatus::Archived,
+    }
+}
+
+fn parse_source_kind(s: &str) -> SourceKind {
+    match s {
+        "untrusted_repo" => SourceKind::UntrustedRepo,
+        "authorized_maintainer" => SourceKind::AuthorizedMaintainer,
+        "user_explicit" => SourceKind::UserExplicit,
+        _ => SourceKind::AutonomousExtract,
+    }
+}
+
+fn parse_directive_level(s: &str) -> DirectiveLevel {
+    match s {
+        "mandatory_block" => DirectiveLevel::MandatoryBlock,
+        _ => DirectiveLevel::Normal,
+    }
+}
 
 pub const CLAIM_SELECT_COLS: &str = "id, key, scope_json, kind, status, source_kind, \
     directive_level, title, cue, body, conditions_json, priority, \
@@ -23,10 +89,10 @@ pub fn row_to_claim(row: &rusqlite::Row<'_>) -> rusqlite::Result<Claim> {
         id: row.get(0)?,
         key: row.get(1)?,
         scope: serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or_default(),
-        kind: ClaimKind::parse(&row.get::<_, String>(3)?),
-        status: ClaimStatus::parse(&row.get::<_, String>(4)?),
-        source_kind: SourceKind::parse(&row.get::<_, String>(5)?),
-        directive_level: DirectiveLevel::parse(&row.get::<_, String>(6)?),
+        kind: parse_claim_kind(&row.get::<_, String>(3)?),
+        status: parse_claim_status(&row.get::<_, String>(4)?),
+        source_kind: parse_source_kind(&row.get::<_, String>(5)?),
+        directive_level: parse_directive_level(&row.get::<_, String>(6)?),
         title: row.get(7)?,
         cue: row.get(8)?,
         body: row.get(9)?,
@@ -61,7 +127,8 @@ fn any_eq_ci(list: &[String], val: Option<&str>) -> bool {
 }
 
 fn rank_score(base: f32, c: &Claim) -> f32 {
-    base + f32::from(c.scope.specificity()) * 0.05 + (100 - c.priority.clamp(0, 100)) as f32 * 0.002
+    base + f32::from(scope_specificity(&c.scope)) * 0.05
+        + (100 - c.priority.clamp(0, 100)) as f32 * 0.002
 }
 
 fn planned(
@@ -112,7 +179,7 @@ pub fn evaluate_claim_match(
         }
     };
     rec(
-        claim.scope.matches_request(&ctx.scope),
+        scope_matches_request(&claim.scope, &ctx.scope),
         "scope_match".into(),
         "scope_mismatch".into(),
     );
@@ -212,7 +279,7 @@ pub fn fetch_changes_since(
                 key: r.get(2)?,
                 rev: r.get::<_, i64>(3)? as u64,
                 kind: r.get(4)?,
-                directive_level: DirectiveLevel::parse(&r.get::<_, String>(5)?),
+                directive_level: parse_directive_level(&r.get::<_, String>(5)?),
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;

@@ -37,49 +37,11 @@ impl Default for Scope {
     }
 }
 
-impl Scope {
-    fn fields(&self) -> [&Option<String>; 3] {
-        [&self.project, &self.workspace, &self.agent]
-    }
-
-    /// Specificity count used for ranking and scope-widening checks.
-    pub fn specificity(&self) -> u8 {
-        self.fields().into_iter().filter(|f| f.is_some()).count() as u8
-    }
-
-    /// True if `self` is strictly wider than or outside `other`.
-    pub fn is_wider_than(&self, other: &Scope) -> bool {
-        self.namespace != other.namespace
-            || self
-                .fields()
-                .into_iter()
-                .zip(other.fields())
-                .any(|(next, prev)| match (next, prev) {
-                    (None, Some(_)) => true,
-                    (Some(a), Some(b)) => a != b,
-                    _ => false,
-                })
-    }
-
-    /// True if this claim scope applies to the active request scope.
-    pub fn matches_request(&self, req: &Scope) -> bool {
-        self.namespace == req.namespace
-            && self
-                .fields()
-                .into_iter()
-                .zip(req.fields())
-                .all(|(c, r)| c.as_ref().is_none_or(|v| r.as_deref() == Some(v.as_str())))
-    }
-}
-
-macro_rules! impl_str_enum {
-    ($ty:ident, $default:ident, $( $var:ident => $s:literal ),+ $(,)?) => {
+macro_rules! impl_as_str {
+    ($ty:ident, $( $var:ident => $s:literal ),+ $(,)?) => {
         impl $ty {
             pub fn as_str(self) -> &'static str {
                 match self { $( Self::$var => $s ),+ }
-            }
-            pub fn parse(s: &str) -> Self {
-                match s { $( $s => Self::$var, )+ _ => Self::$default }
             }
         }
     };
@@ -93,7 +55,7 @@ pub enum SourceKind {
     AuthorizedMaintainer = 3,
     UserExplicit = 4,
 }
-impl_str_enum!(SourceKind, AutonomousExtract,
+impl_as_str!(SourceKind,
     UntrustedRepo => "untrusted_repo",
     AutonomousExtract => "autonomous_extract",
     AuthorizedMaintainer => "authorized_maintainer",
@@ -107,7 +69,7 @@ pub enum DirectiveLevel {
     Normal = 1,
     MandatoryBlock = 2,
 }
-impl_str_enum!(DirectiveLevel, Normal, Normal => "normal", MandatoryBlock => "mandatory_block");
+impl_as_str!(DirectiveLevel, Normal => "normal", MandatoryBlock => "mandatory_block");
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -120,7 +82,7 @@ pub enum ClaimKind {
     Decision,
     Episode,
 }
-impl_str_enum!(ClaimKind, Fact,
+impl_as_str!(ClaimKind,
     Rule => "rule", Preference => "preference", Fact => "fact",
     Troubleshooting => "troubleshooting", Decision => "decision", Episode => "episode",
 );
@@ -135,7 +97,7 @@ pub enum ClaimStatus {
     Revoked,
     Purged,
 }
-impl_str_enum!(ClaimStatus, Archived,
+impl_as_str!(ClaimStatus,
     Active => "active", Superseded => "superseded", Conflicted => "conflicted",
     Archived => "archived", Revoked => "revoked", Purged => "purged",
 );
@@ -148,7 +110,7 @@ pub enum ActorRole {
     Agent,
     Organizer,
 }
-impl_str_enum!(ActorRole, Agent, User => "user", Agent => "agent", Organizer => "organizer");
+impl_as_str!(ActorRole, User => "user", Agent => "agent", Organizer => "organizer");
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -159,7 +121,7 @@ pub enum EventKind {
     ToolCall,
     ToolResult,
 }
-impl_str_enum!(EventKind, UserMessage,
+impl_as_str!(EventKind,
     Boot => "boot", UserMessage => "user_message", ToolCall => "tool_call", ToolResult => "tool_result",
 );
 
@@ -293,9 +255,7 @@ pub enum ProposalVerdict {
     Rejected,
     Deferred,
 }
-impl_str_enum!(ProposalVerdict, Rejected,
-    Accepted => "accepted", Rejected => "rejected", Deferred => "deferred",
-);
+impl_as_str!(ProposalVerdict, Accepted => "accepted", Rejected => "rejected", Deferred => "deferred");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProposalOutcome {
@@ -324,98 +284,6 @@ pub struct BatchProposalResult {
     pub batch_id: String,
     pub change_seq: u64,
     pub outcomes: Vec<ProposalOutcome>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ResolveContext {
-    #[serde(default)]
-    pub scope: Scope,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub active_paths: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub environment: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub l0_token_budget: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub total_token_budget: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_items: Option<usize>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ResolveEvent {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub event_id: Option<String>,
-    pub kind: EventKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command_family: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error_code: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_change_seq: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PlannedItem {
-    pub claim_id: String,
-    pub key: String,
-    pub rev: u64,
-    pub kind: ClaimKind,
-    pub source_kind: SourceKind,
-    pub directive_level: DirectiveLevel,
-    pub title: String,
-    pub cue: String,
-    pub is_boot: bool,
-    pub is_diagnostic: bool,
-    pub score: f32,
-    pub estimated_tokens: usize,
-    pub reasons: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct InvalidationEntry {
-    pub change_seq: u64,
-    pub claim_id: String,
-    pub key: String,
-    pub rev: u64,
-    pub kind: String,
-    pub directive_level: DirectiveLevel,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
-pub enum ContextAction {
-    BlockTool { claim_id: String, reason: String },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ContextPlan {
-    pub event_id: String,
-    pub change_seq: u64,
-    pub required: Vec<PlannedItem>,
-    pub suggestions: Vec<PlannedItem>,
-    pub invalidations: Vec<InvalidationEntry>,
-    pub actions: Vec<ContextAction>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CoreExplainEntry {
-    pub claim: Claim,
-    pub would_select: bool,
-    pub matched_reasons: Vec<String>,
-    pub missed_reasons: Vec<String>,
-    pub relations: Vec<(String, String)>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CoreExplainReport {
-    pub query: String,
-    pub change_seq: u64,
-    pub entries: Vec<CoreExplainEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

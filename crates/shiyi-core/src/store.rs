@@ -16,6 +16,7 @@ use crate::{
     retrieve::{
         CLAIM_SELECT_C, CLAIM_SELECT_COLS, current_change_seq, explain_query, load_claim_by_id,
         load_claim_relations, query_claims, resolve_plan, row_to_claim, scan_embedding_scores,
+        scope_is_wider_than,
     },
     schema::init_schema,
     text::{
@@ -563,7 +564,7 @@ fn apply_proposal(
             if actx.actor_role == ActorRole::Organizer {
                 if scope
                     .as_ref()
-                    .is_some_and(|s| s.is_wider_than(&current.scope))
+                    .is_some_and(|s| scope_is_wider_than(s, &current.scope))
                 {
                     return reject("organizer cannot widen claim scope", Some(&current));
                 }

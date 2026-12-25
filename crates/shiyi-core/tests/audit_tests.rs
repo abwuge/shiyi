@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use serde_json::json;
 use shiyi_core::{
-    BatchProposalRequest, Embedder, MemoryEngine, Result,
-    audit::{AuditOptions, ORGANIZE_SKILL, audit_memory},
+    AuditOptions, BatchProposalRequest, Embedder, MemoryEngine, ORGANIZE_SKILL, Result,
+    audit::audit_memory,
 };
 
 struct FakeEmbedder;

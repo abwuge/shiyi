@@ -1,10 +1,9 @@
 use std::{collections::BTreeMap, path::Path, sync::Mutex};
 
 use rusqlite::{Connection, params};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{ContextPlan, redact_secrets, text::now_ms};
+use crate::{ContextPlan, InvocationQuery, redact_secrets, text::now_ms};
 
 const DEFAULT_MAX_ROWS: usize = 100_000;
 const MAX_TEXT_CHARS: usize = 500;
@@ -27,18 +26,6 @@ pub struct InvocationRecord {
     pub result_count: usize,
     pub returned_keys: Vec<String>,
     pub meta: Value,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct InvocationQuery {
-    pub since_ms: Option<i64>,
-    pub operation: Option<String>,
-    pub transport: Option<String>,
-    pub project: Option<String>,
-    pub event_kind: Option<String>,
-    #[serde(default)]
-    pub only_errors: bool,
-    pub limit: Option<usize>,
 }
 
 pub struct InvocationLogger {

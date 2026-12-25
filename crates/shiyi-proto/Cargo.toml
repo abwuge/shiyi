@@ -9,4 +9,3 @@ description = "Zero-database shared protocol types, secret redaction, and skill 
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
