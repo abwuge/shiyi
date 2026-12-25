@@ -41,6 +41,47 @@ jobs:
           cargo test --locked
           cargo test --locked -p shiyi --no-default-features --features local
 
+  docs-sync:
+    name: Docs sync check
+    if: github.event_name != 'workflow_call'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require Markdown update when source changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            changed="$(git diff --name-only "${PR_BASE}...${HEAD_SHA}")"
+          else
+            if [ -z "$PUSH_BEFORE" ] || [ "$PUSH_BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+              if git rev-parse --verify "${HEAD_SHA}~1" >/dev/null 2>&1; then
+                changed="$(git diff --name-only "${HEAD_SHA}~1" "${HEAD_SHA}")"
+              else
+                changed="$(git diff-tree --no-commit-id --name-only -r "${HEAD_SHA}")"
+              fi
+            else
+              changed="$(git diff --name-only "${PUSH_BEFORE}" "${HEAD_SHA}")"
+            fi
+          fi
+
+          src_changed="$(printf '%s\n' "$changed" | grep -E '^(crates/|scripts/|clients/|migrations/|Cargo\.toml$|Dockerfile$)' | grep -Ev '\.md$' || true)"
+          md_changed="$(printf '%s\n' "$changed" | grep -E '\.md$' || true)"
+
+          if [ -n "$src_changed" ] && [ -z "$md_changed" ]; then
+            echo "ERROR: Source files changed without updating any Markdown (*.md) documentation:" >&2
+            printf '  - %s\n' $src_changed >&2
+            echo "Review and update relevant documentation (e.g. README.md, CONTRIBUTING.md, AGENTS.md, clients/*/README.md) to keep docs in sync." >&2
+            exit 1
+          fi
+          echo "OK: Docs sync check passed."
+
   scripts:
     name: Lint scripts
     runs-on: ubuntu-latest

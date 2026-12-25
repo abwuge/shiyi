@@ -2,11 +2,11 @@
 
 ## Hard Code and Test Budgets
 
-All budgets below are enforced by `python3 scripts/check_loc.py` and gated in CI. Never raise a budget threshold to bypass a failing check; refactor or consolidate instead.
+All budgets below are enforced by `python3 scripts/check_loc.py` and gated in CI. Never raise a budget threshold to bypass a failing check, and never perform readability-harming line-golfing or formatting compression (`check_loc.py` counts post-`cargo fmt` lines, so formatting compression is reverted and ineffective). Reduce LOC only by removing duplicate code, adopting cleaner implementations, reusing shared infrastructure, or discussing cold-code removal with maintainers.
 
-### Production LOC Budgets
+### Crate Count and Production LOC Budgets
 
-Production Rust source lines (`crates/<crate>/src/**/*.rs`) are hard-capped per layer so core governance logic stays in `shiyi-engine` and adapters remain thin transport layers. Every crate under `crates/` must declare an explicit budget in `scripts/check_loc.py`:
+The workspace must contain strictly 4 crates under `crates/`. Production Rust source lines (`crates/<crate>/src/**/*.rs`, after `cargo fmt`) are hard-capped per layer so core governance logic stays in `shiyi-engine` and adapters remain thin transport layers. Every crate under `crates/` must declare an explicit budget in `scripts/check_loc.py`:
 
 | Crate | Responsibility | Hard Budget |
 |---|---|---:|
@@ -14,6 +14,10 @@ Production Rust source lines (`crates/<crate>/src/**/*.rs`) are hard-capped per 
 | `crates/shiyi-engine` | SQLite WAL + FTS5 + `i8` embedding memory engine, hybrid retrieval, governance, audit diagnostics, invocation telemetry, runtime bootstrap, and MCP JSON-RPC dispatcher | <= 3,000 LOC |
 | `crates/shiyi` | Agent client (`shiyi`): lifecycle hooks and stdio MCP bridge in thin remote (default, zero SQLite) or standalone local SQLite builds | <= 1,200 LOC |
 | `crates/shiyid` | Centralized Streamable HTTP MCP server (`shiyid`): `/mcp`, Bearer auth, and OAuth 2.1 + PKCE + DCR | <= 1,200 LOC |
+
+### Documentation Sync Gate
+
+CI enforces (`docs-sync`) that any push or pull request modifying source files (`crates/`, `scripts/`, `clients/`, `migrations/`, `Cargo.toml`, or `Dockerfile`, excluding `*.md`) also updates at least one Markdown (`*.md`) file so documentation stays aligned with code changes.
 
 ### Test Budgets (Per-Test LOC, Dynamic Count, Helper Cap)
 
