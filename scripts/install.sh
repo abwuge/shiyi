@@ -19,6 +19,8 @@ SAVED_NAMESPACE=""
 SAVED_TIMEOUT_MS=""
 LOCAL_MODE=0
 INIT_SERVER=0
+DOCKER_MODE=0
+INSTALLED_BIN=0
 FORCE=0
 
 usage() {
@@ -37,7 +39,8 @@ Options:
   --token <token>           Bearer API token for remote shiyid server (persisted and reused for matching URL)
   --namespace <ns>          Memory namespace (default: saved namespace or default)
   --local                   Configure local embedded SQLite mode (~/.config/shiyi/shiyi.db)
-  --server                  Generate ~/.config/shiyi/server.env via shiyid init
+  --server                  Install/upgrade shiyid server (native binary, or Docker Compose if compose.yaml exists)
+  --docker                  Deploy/upgrade shiyid via Docker Compose in ~/.config/shiyi/compose.yaml (implies --server)
   --force                   Overwrite existing Codex hooks.json if present
   -h, --help                Show this help message
 EOF
@@ -91,14 +94,16 @@ ver_ge() {
 }
 
 detect_installed_version() {
-  if [ -x "${BIN_DIR}/shiyi" ]; then
-    v="$("${BIN_DIR}/shiyi" --version 2>/dev/null | awk '{print $2}' | head -n 1 || true)"
-    v="${v#v}"
-    if [ -n "$v" ] && [ "$v" != "0.0.0-dev" ]; then
-      printf '%s' "$v"
-      return 0
+  for bin_path in "${BIN_DIR}/shiyi" "${BIN_DIR}/shiyid"; do
+    if [ -x "$bin_path" ]; then
+      v="$("$bin_path" --version 2>/dev/null | awk '{print $2}' | head -n 1 || true)"
+      v="${v#v}"
+      if [ -n "$v" ] && [ "$v" != "0.0.0-dev" ]; then
+        printf '%s' "$v"
+        return 0
+      fi
     fi
-  fi
+  done
   ver_file="${CONFIG_DIR}/installed-version"
   if [ -f "$ver_file" ]; then
     v="$(tr -d ' \t\r\n' < "$ver_file")"
@@ -333,6 +338,11 @@ parse_args() {
         INIT_SERVER=1
         shift
         ;;
+      --docker)
+        INIT_SERVER=1
+        DOCKER_MODE=1
+        shift
+        ;;
       --force)
         FORCE=1
         shift
@@ -516,7 +526,13 @@ detect_server_target() {
   esac
 }
 
-detect_saved_local_mode() {
+detect_saved_modes() {
+  if [ "$INIT_SERVER" -eq 1 ] && [ "$DOCKER_MODE" -eq 0 ] && [ -f "${CONFIG_DIR}/compose.yaml" ]; then
+    DOCKER_MODE=1
+  elif [ "$INIT_SERVER" -eq 0 ] && [ "$LOCAL_MODE" -eq 0 ] && [ "$URL_SET" -eq 0 ] && [ -z "$URL" ] && [ -z "$CLIENT" ] && [ ! -x "${BIN_DIR}/shiyi" ] && [ -f "${CONFIG_DIR}/compose.yaml" ]; then
+    INIT_SERVER=1
+    DOCKER_MODE=1
+  fi
   if [ "$LOCAL_MODE" -eq 1 ] || [ "$URL_SET" -eq 1 ] || [ -n "$URL" ] || [ "$INIT_SERVER" -eq 1 ]; then
     return 0
   fi
@@ -576,12 +592,14 @@ install_binaries() {
       install_archive_binary "$tag" "shiyi-${target}.tar.gz" "shiyi"
       printf 'Installed remote client shiyi to %s/shiyi\n' "$BIN_DIR"
     fi
+    INSTALLED_BIN=1
   fi
 
-  if [ "$INIT_SERVER" -eq 1 ]; then
+  if [ "$INIT_SERVER" -eq 1 ] && [ "$DOCKER_MODE" -eq 0 ]; then
     srv_target="$(detect_server_target)"
     install_archive_binary "$tag" "shiyid-${srv_target}.tar.gz" "shiyid"
     printf 'Installed shiyid server to %s/shiyid\n' "$BIN_DIR"
+    INSTALLED_BIN=1
   fi
 }
 
@@ -797,6 +815,73 @@ EOF
   fi
 }
 
+deploy_docker_server() {
+  tag="$1"
+  need_cmd docker
+  repo_lower="$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
+  if [ -n "$VERSION" ]; then
+    image_ref="ghcr.io/${repo_lower}:${tag#v}"
+  else
+    image_ref="ghcr.io/${repo_lower}:latest"
+  fi
+
+  mkdir -p "$CONFIG_DIR"
+  env_path="${CONFIG_DIR}/server.env"
+  if [ -f "$env_path" ]; then
+    printf 'Server env already exists at %s; left unchanged.\n' "$env_path"
+  else
+    (
+      umask 077
+      docker pull "$image_ref"
+      docker run --rm --entrypoint /usr/local/bin/shiyid "$image_ref" init > "$env_path"
+      cat >> "$env_path" <<'EOF'
+# SHIYI_PUBLIC_BASE_URL=https://shiyi.example.com
+# SHIYI_TRUST_PROXY=true
+# SHIYI_EMBEDDING_URL=https://generativelanguage.googleapis.com/v1beta/openai/embeddings
+# SHIYI_EMBEDDING_API_KEY=
+# SHIYI_EMBEDDING_MODEL=gemini-embedding-2
+EOF
+      chmod 600 "$env_path"
+    )
+    printf 'Generated server credentials in %s\n' "$env_path"
+  fi
+
+  compose_path="${CONFIG_DIR}/compose.yaml"
+  if [ -f "$compose_path" ]; then
+    tmp_compose="${TMP_DIR}/compose.yaml"
+    (
+      umask 077
+      sed "s|^[[:space:]]*image:[[:space:]]*ghcr\.io/.*|    image: ${image_ref}|" "$compose_path" > "$tmp_compose"
+      mv "$tmp_compose" "$compose_path"
+      chmod 600 "$compose_path"
+    )
+  else
+    (
+      umask 077
+      cat > "$compose_path" <<EOF
+name: shiyi
+services:
+  shiyid:
+    image: ${image_ref}
+    container_name: shiyid
+    restart: unless-stopped
+    env_file: server.env
+    ports:
+      - "127.0.0.1:7420:7420"
+    volumes:
+      - shiyi_data:/var/lib/shiyi
+volumes:
+  shiyi_data:
+EOF
+      chmod 600 "$compose_path"
+    )
+    printf 'Wrote Docker Compose config to %s\n' "$compose_path"
+  fi
+
+  (cd "$CONFIG_DIR" && docker compose pull && docker compose up -d)
+  printf 'Deployed shiyid Docker container (%s) from %s\n' "$image_ref" "$compose_path"
+}
+
 init_server_env() {
   mkdir -p "$CONFIG_DIR"
   env_path="${CONFIG_DIR}/server.env"
@@ -883,8 +968,8 @@ main() {
   target="$(detect_target)"
   tag="$(resolve_version)"
   target_ver="$(normalize_ver "$tag")"
+  detect_saved_modes
   installed_ver="$(detect_installed_version)"
-  detect_saved_local_mode
 
   manifest_path=""
   if [ -n "$installed_ver" ] && ver_lt "$installed_ver" "$target_ver"; then
@@ -910,12 +995,16 @@ main() {
   esac
 
   if [ "$INIT_SERVER" -eq 1 ]; then
-    init_server_env
+    if [ "$DOCKER_MODE" -eq 1 ]; then
+      deploy_docker_server "$tag"
+    else
+      init_server_env
+    fi
   fi
 
   record_installed_version "$target_ver"
 
-  if [ "${SHIYI_SKIP_PATH_NOTE:-0}" != "1" ]; then
+  if [ "$INSTALLED_BIN" -eq 1 ] && [ "${SHIYI_SKIP_PATH_NOTE:-0}" != "1" ]; then
     check_path
   fi
 }

@@ -49,9 +49,13 @@ curl -fsSL https://raw.githubusercontent.com/abwuge/shiyi/main/scripts/install.s
   --local
 ```
 
-Bootstrap a self-hosted `shiyid` server on Linux (installs `shiyid` and generates `~/.config/shiyi/server.env` via `shiyid init`):
+Bootstrap or upgrade a self-hosted `shiyid` server (native Linux binary via `--server`, or Docker Compose under `~/.config/shiyi/compose.yaml` via `--server --docker`; subsequent upgrades auto-detect existing `compose.yaml`):
 
 ```sh
+# Docker Compose server (defaults to ghcr.io/abwuge/shiyi:latest, or :x.y.z with --version)
+curl -fsSL https://raw.githubusercontent.com/abwuge/shiyi/main/scripts/install.sh | sh -s -- --server --docker
+
+# Native Linux binary server (installs shiyid and generates ~/.config/shiyi/server.env)
 curl -fsSL https://raw.githubusercontent.com/abwuge/shiyi/main/scripts/install.sh | sh -s -- --server
 ```
 
