@@ -367,7 +367,6 @@ try {
                 PreInvocation = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook PreInvocation"; timeout = 5 })
                 PreToolUse    = @([ordered]@{ matcher = '*'; hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook PreToolUse"; timeout = 5 }) })
                 PostToolUse   = @([ordered]@{ matcher = '*'; hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook PostToolUse"; timeout = 5 }) })
-                Stop          = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook Stop"; timeout = 5 })
             }
         } | ConvertTo-Json -Depth 8
         Write-Utf8File -Path (Join-Path $pluginDir 'hooks.json') -Content ($hooksJson + "`n")
@@ -399,7 +398,6 @@ try {
                     UserPromptSubmit = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook --host codex UserPromptSubmit"; timeout = 5 }) })
                     PreToolUse       = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook --host codex PreToolUse"; timeout = 5; includeWorkspaceRoots = $true }) })
                     PostToolUse      = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook --host codex PostToolUse"; timeout = 5; includeWorkspaceRoots = $true }) })
-                    Stop             = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook --host codex Stop"; timeout = 5 }) })
                 }
             } | ConvertTo-Json -Depth 8
             Write-Utf8File -Path $hooksPath -Content ($codexHooks + "`n")

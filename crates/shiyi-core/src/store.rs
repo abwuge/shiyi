@@ -292,15 +292,6 @@ impl MemoryEngine {
 
     pub fn submit_batch(&self, req: &BatchProposalRequest) -> Result<BatchProposalResult> {
         self.with_writer_tx(|tx, now| {
-            if let Some(key) = &req.idempotency_key
-                && let Ok(json) = tx.query_row(
-                    "SELECT response_json FROM idempotency_keys WHERE idem_key = ?1 AND expires_at_ms > ?2",
-                    params![key, now],
-                    |r| r.get::<_, String>(0),
-                )
-            {
-                return Ok(serde_json::from_str(&json)?);
-            }
             let batch_id = Uuid::now_v7().to_string();
             let mut outcomes = Vec::with_capacity(req.proposals.len());
             for prop in &req.proposals {
@@ -319,18 +310,11 @@ impl MemoryEngine {
                     self.embedder.as_deref(),
                 )?);
             }
-            let result = BatchProposalResult {
+            Ok(BatchProposalResult {
                 batch_id,
                 change_seq: current_change_seq(tx, &req.namespace)?,
                 outcomes,
-            };
-            if let Some(key) = &req.idempotency_key {
-                tx.execute(
-                    "INSERT OR REPLACE INTO idempotency_keys(idem_key, response_json, expires_at_ms) VALUES (?1, ?2, ?3)",
-                    params![key, serde_json::to_string(&result)?, now + 86_400_000],
-                )?;
-            }
-            Ok(result)
+            })
         })
     }
 
@@ -481,10 +465,6 @@ impl MemoryEngine {
                     "UPDATE audit_log SET before_json = NULL, after_json = NULL
                      WHERE created_at_ms < ?1 AND (before_json IS NOT NULL OR after_json IS NOT NULL)",
                     params![now - retention_ms],
-                )?,
-                pruned_idempotency_keys: tx.execute(
-                    "DELETE FROM idempotency_keys WHERE expires_at_ms <= ?1",
-                    params![now],
                 )?,
             })
         })

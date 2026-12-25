@@ -197,7 +197,6 @@ async fn main() {
                     ActorRole::Agent
                 },
                 actor_id: "shiyi-cli".into(),
-                idempotency_key: None,
                 proposals: vec![ProposalInput {
                     op: ProposalOp::Create {
                         draft: ClaimDraft {
@@ -244,7 +243,7 @@ async fn main() {
                 tool_name: tool,
                 ..ResolveEvent::default()
             };
-            print_json(client.resolve_and_pack(&session, 0, &ctx, ev).await);
+            print_json(client.resolve_and_pack(&session, &ctx, ev).await);
         }
         Cmd::Search {
             query,
@@ -265,17 +264,12 @@ async fn main() {
         Cmd::Get { id_or_key } => {
             print_json(client.get_claim(&id_or_key, &ns).await.expect("get failed"))
         }
-        Cmd::Explain { query, event_id } => {
+        Cmd::Explain { query, .. } => {
             let ctx = ResolveContext {
                 scope,
                 ..ResolveContext::default()
             };
-            print_json(
-                client
-                    .explain(&query, &ctx, event_id.as_deref())
-                    .await
-                    .expect("explain failed"),
-            );
+            print_json(client.explain(&query, &ctx).await.expect("explain failed"));
         }
         Cmd::UndoBatch { batch_id, reason } => print_json(
             client

@@ -49,12 +49,6 @@ struct HookInput {
     codex_tool_response: Value,
     #[serde(default)]
     error: String,
-    #[serde(default)]
-    termination_reason: String,
-    #[serde(default)]
-    continuation_active: bool,
-    #[serde(default, alias = "stop_hook_active")]
-    stop_hook_active: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -280,7 +274,7 @@ async fn dispatch_event(
             };
             let guide = SESSION_START_GUIDE.trim();
             let text = client
-                .resolve_and_pack(session_id, 0, &ctx, ev)
+                .resolve_and_pack(session_id, &ctx, ev)
                 .await
                 .prompt_block
                 .map_or_else(|| guide.to_string(), |b| format!("{guide}\n\n{b}"));
@@ -296,7 +290,7 @@ async fn dispatch_event(
                     ..ResolveEvent::default()
                 };
                 if let Some(block) = client
-                    .resolve_and_pack(session_id, 0, &ctx, ev)
+                    .resolve_and_pack(session_id, &ctx, ev)
                     .await
                     .prompt_block
                 {
@@ -321,7 +315,7 @@ async fn dispatch_event(
                 command_family: family,
                 ..ResolveEvent::default()
             };
-            let packed = client.resolve_and_pack(session_id, 0, &ctx, ev).await;
+            let packed = client.resolve_and_pack(session_id, &ctx, ev).await;
             if let Some(reason) = packed
                 .actions
                 .into_iter()
@@ -367,7 +361,7 @@ async fn dispatch_event(
                 ..ResolveEvent::default()
             };
             if let Some(block) = client
-                .resolve_and_pack(session_id, 0, &ctx, ev)
+                .resolve_and_pack(session_id, &ctx, ev)
                 .await
                 .prompt_block
             {
@@ -375,18 +369,6 @@ async fn dispatch_event(
                     return inject_json(host, "PostToolUse", block);
                 }
                 client.queue_diagnostic(session_id, block);
-            }
-            json!({})
-        }
-        "Stop" => {
-            let flush = match host {
-                HostKind::Codex => !input.stop_hook_active,
-                HostKind::Antigravity => {
-                    !input.continuation_active && input.termination_reason == "NO_TOOL_CALL"
-                }
-            };
-            if flush {
-                let _ = client.flush_outbox().await;
             }
             json!({})
         }

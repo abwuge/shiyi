@@ -93,7 +93,7 @@ Install and configure a hook client (`-Client antigravity` or `-Client codex`) o
 
 ### 2. Hook-Protocol-Compatible Clients
 
-Clients with command-based lifecycle hooks (`SessionStart`, `PreInvocation` / `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`) pair `shiyi hook` with `shiyi mcp` for automatic startup memory guidelines and L0/L1 context injection, tool-error diagnostics, and `user_explicit` hard-blocking on `PreToolUse`:
+Clients with command-based lifecycle hooks (`SessionStart`, `PreInvocation` / `UserPromptSubmit`, `PreToolUse`, `PostToolUse`) pair `shiyi hook` with `shiyi mcp` for automatic startup memory guidelines and L0/L1 context injection, tool-error diagnostics, and `user_explicit` hard-blocking on `PreToolUse`:
 
 - **Antigravity** (`clients/antigravity/`): Native plugin bundling lifecycle hooks, `shiyi mcp` stdio config, and the built-in `shiyi-memory-organize` skill.
 - **Codex** (`clients/codex/`): `shiyi hook --host codex` with `~/.codex/hooks.json`, built-in `shiyi-memory-organize` skill, and `shiyi mcp` stdio config ([clients/codex/README.md](clients/codex/README.md)).

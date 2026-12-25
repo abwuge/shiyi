@@ -50,9 +50,6 @@ CREATE TABLE IF NOT EXISTS change_log (
     kind TEXT NOT NULL, directive_level TEXT NOT NULL, created_at_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_change_ns_seq ON change_log(namespace, change_seq);
-CREATE TABLE IF NOT EXISTS idempotency_keys (
-    idem_key TEXT PRIMARY KEY, response_json TEXT NOT NULL, expires_at_ms INTEGER NOT NULL
-);
 CREATE VIRTUAL TABLE IF NOT EXISTS claims_fts USING fts5(
     fts_text, content='claims', content_rowid='rowid', tokenize='unicode61 remove_diacritics 2'
 );

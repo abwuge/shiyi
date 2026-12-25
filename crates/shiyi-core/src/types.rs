@@ -387,8 +387,6 @@ pub struct BatchProposalRequest {
     pub actor_role: ActorRole,
     #[serde(default = "default_actor")]
     pub actor_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub idempotency_key: Option<String>,
     pub proposals: Vec<ProposalInput>,
 }
 
@@ -523,7 +521,6 @@ pub struct UndoBatchResult {
 pub struct MaintainReport {
     pub archived_episodes: usize,
     pub pruned_audit_snapshots: usize,
-    pub pruned_idempotency_keys: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

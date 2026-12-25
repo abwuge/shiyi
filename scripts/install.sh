@@ -628,13 +628,6 @@ EOF
           }
         ]
       }
-    ],
-    "Stop": [
-      {
-        "type": "command",
-        "command": "${shiyi_bin} hook Stop",
-        "timeout": 5
-      }
     ]
   }
 }
@@ -715,17 +708,6 @@ configure_codex() {
             "command": "${shiyi_bin} hook --host codex PostToolUse",
             "timeout": 5,
             "includeWorkspaceRoots": true
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "${shiyi_bin} hook --host codex Stop",
-            "timeout": 5
           }
         ]
       }

@@ -1,7 +1,6 @@
 //! Dual-mode Shiyi (拾遗) client SDK with delivery ledger, caching, circuit breaker, and redaction.
 
 pub mod ledger;
-pub mod outbox;
 
 use std::{
     net::IpAddr,
@@ -11,20 +10,18 @@ use std::{
 };
 
 use reqwest::Client;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use shiyi_core::{
     ActorRole, BatchProposalRequest, BatchProposalResult, Claim, ClaimDetail, ClaimStatus,
-    ContextPlan, CoreError, CoreExplainEntry, CoreExplainReport, DEFAULT_TOTAL_TOKEN_BUDGET,
-    MaintainReport, MemoryEngine, ProposalOp, ResolveContext, ResolveEvent, UndoBatchResult,
-    redact_secrets,
+    ContextPlan, CoreError, CoreExplainReport, DEFAULT_TOTAL_TOKEN_BUDGET, MaintainReport,
+    MemoryEngine, ProposalOp, ResolveContext, ResolveEvent, UndoBatchResult, redact_secrets,
 };
 use thiserror::Error;
 use url::Url;
 use uuid::Uuid;
 
-pub use ledger::{ClientLedgerState, DeliveryRecord, DeliveryStatus, PackedDelivery};
-pub use outbox::OfflineOutbox;
+pub use ledger::{ClientLedgerState, PackedDelivery};
 
 #[derive(Debug, Error)]
 pub enum ClientError {
@@ -57,19 +54,6 @@ impl RemoteConfig {
             state_dir,
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UnifiedExplainEntry {
-    pub core: CoreExplainEntry,
-    pub client_deliveries: Vec<DeliveryRecord>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UnifiedExplainReport {
-    pub query: String,
-    pub change_seq: u64,
-    pub entries: Vec<UnifiedExplainEntry>,
 }
 
 #[derive(Default)]
@@ -106,7 +90,6 @@ enum Backend {
 pub struct ShiyiClient {
     backend: Backend,
     ledger_path: PathBuf,
-    outbox_path: PathBuf,
     ledger: Mutex<ClientLedgerState>,
 }
 
@@ -121,7 +104,6 @@ impl ShiyiClient {
         Self {
             backend,
             ledger_path,
-            outbox_path: state_dir.join("outbox.json"),
             ledger,
         }
     }
@@ -225,7 +207,6 @@ impl ShiyiClient {
     pub async fn resolve_and_pack(
         &self,
         session_id: &str,
-        compaction_epoch: u32,
         ctx: &ResolveContext,
         mut event: ResolveEvent,
     ) -> PackedDelivery {
@@ -246,14 +227,7 @@ impl ShiyiClient {
                 (ledger.cached_boot_plan(eid), true)
             }
         };
-        let mut packed = ledger.pack_plan(
-            session_id,
-            compaction_epoch,
-            event.kind,
-            &plan,
-            budget,
-            stale,
-        );
+        let mut packed = ledger.pack_plan(session_id, event.kind, &plan, budget, stale);
         packed.timed_out = stale;
         ledger.save(&self.ledger_path);
         packed
@@ -284,21 +258,11 @@ impl ShiyiClient {
         mut req: BatchProposalRequest,
     ) -> ClientResult<BatchProposalResult> {
         redact_batch_request(&mut req);
-        req.idempotency_key
-            .get_or_insert_with(|| Uuid::new_v4().to_string());
         match &self.backend {
             Backend::Local(e) => Ok(e.submit_batch(&req)?),
             Backend::Remote { .. } => {
-                let res = self
-                    .rpc("memory_propose", &serde_json::to_value(&req).unwrap())
-                    .await;
-                if matches!(res, Err(ClientError::Http(_))) {
-                    let mut outbox = OfflineOutbox::load(&self.outbox_path);
-                    if outbox.enqueue(req) {
-                        outbox.save(&self.outbox_path);
-                    }
-                }
-                res
+                self.rpc("memory_propose", &serde_json::to_value(&req).unwrap())
+                    .await
             }
         }
     }
@@ -307,29 +271,14 @@ impl ShiyiClient {
         &self,
         query: &str,
         ctx: &ResolveContext,
-        event_id: Option<&str>,
-    ) -> ClientResult<UnifiedExplainReport> {
+    ) -> ClientResult<CoreExplainReport> {
         let clean = redact_secrets(query);
-        let core_report: CoreExplainReport = self
-            .dispatch(
-                "memory_explain",
-                json!({ "query": clean, "context": ctx }),
-                |e| e.explain(&clean, ctx, None),
-            )
-            .await?;
-        let entries = core_report
-            .entries
-            .into_iter()
-            .map(|core| UnifiedExplainEntry {
-                client_deliveries: lock(&self.ledger).recent_deliveries(&core.claim.id, event_id),
-                core,
-            })
-            .collect();
-        Ok(UnifiedExplainReport {
-            query: core_report.query,
-            change_seq: core_report.change_seq,
-            entries,
-        })
+        self.dispatch(
+            "memory_explain",
+            json!({ "query": clean, "context": ctx }),
+            |e| e.explain(&clean, ctx, None),
+        )
+        .await
     }
 
     pub async fn undo_batch(
@@ -407,21 +356,6 @@ impl ShiyiClient {
         let body = json!({ "undo_retention_days": undo_retention_days });
         self.dispatch("memory_maintain", body, |e| e.maintain(undo_retention_days))
             .await
-    }
-
-    pub async fn flush_outbox(&self) -> usize {
-        let mut outbox = OfflineOutbox::load(&self.outbox_path);
-        let mut flushed = 0usize;
-        while let Some(item) = outbox.pop_front() {
-            if self.propose_batch(item.clone()).await.is_ok() {
-                flushed += 1;
-            } else {
-                outbox.push_front(item);
-                break;
-            }
-        }
-        outbox.save(&self.outbox_path);
-        flushed
     }
 
     pub fn queue_diagnostic(&self, session_id: &str, hint: String) {

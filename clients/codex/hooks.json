@@ -46,17 +46,6 @@
           }
         ]
       }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "shiyi hook --host codex Stop",
-            "timeout": 5
-          }
-        ]
-      }
     ]
   }
 }

@@ -36,7 +36,6 @@ fn mk_batch(role: ActorRole, actor: &str, proposals: Vec<ProposalInput>) -> Batc
         namespace: "default".into(),
         actor_role: role,
         actor_id: actor.into(),
-        idempotency_key: None,
         proposals,
     }
 }
@@ -94,7 +93,7 @@ fn governance_prevents_untrusted_and_organizer_escalation() {
         ..Conditions::default()
     };
     rule.priority = 1;
-    let mut user_req = mk_batch(
+    let user_req = mk_batch(
         ActorRole::User,
         "hxwu",
         vec![ProposalInput {
@@ -110,7 +109,6 @@ fn governance_prevents_untrusted_and_organizer_escalation() {
             expires_at_ms: None,
         }],
     );
-    user_req.idempotency_key = Some("idem-1".into());
     let user_res = engine.submit_batch(&user_req).unwrap();
     assert_eq!(user_res.outcomes[0].verdict, ProposalVerdict::Accepted);
     let rule_id = user_res.outcomes[0].claim_id.clone().unwrap();
@@ -301,7 +299,6 @@ fn bilingual_fts_explain_and_secret_redaction() {
             namespace: "default".into(),
             actor_role: ActorRole::User,
             actor_id: "hxwu".into(),
-            idempotency_key: None,
             proposals: vec![ProposalInput {
                 op: ProposalOp::Create {
                     draft: ClaimDraft {
@@ -412,7 +409,6 @@ fn hybrid_semantic_recall_backfill_and_google_key_redaction() {
             namespace: "default".into(),
             actor_role: ActorRole::User,
             actor_id: "hxwu".into(),
-            idempotency_key: None,
             proposals: vec![ProposalInput {
                 op: ProposalOp::Create {
                     draft: ClaimDraft {
@@ -503,7 +499,6 @@ fn resolve_suppresses_body_only_cjk_noise_and_non_diagnostic_tool_results() {
             namespace: "default".into(),
             actor_role: ActorRole::User,
             actor_id: "hxwu".into(),
-            idempotency_key: None,
             proposals: vec![
                 ProposalInput {
                     op: ProposalOp::Create {

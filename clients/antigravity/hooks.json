@@ -37,13 +37,6 @@
           }
         ]
       }
-    ],
-    "Stop": [
-      {
-        "type": "command",
-        "command": "shiyi hook Stop",
-        "timeout": 5
-      }
     ]
   }
 }
