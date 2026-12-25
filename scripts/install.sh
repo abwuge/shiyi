@@ -10,6 +10,13 @@ CLIENT=""
 URL=""
 TOKEN=""
 NAMESPACE="default"
+URL_SET=0
+TOKEN_SET=0
+NAMESPACE_SET=0
+SAVED_URL=""
+SAVED_TOKEN=""
+SAVED_NAMESPACE=""
+SAVED_TIMEOUT_MS=""
 LOCAL_MODE=0
 INIT_SERVER=0
 FORCE=0
@@ -26,9 +33,9 @@ Options:
   --bin-dir <dir>           Destination directory for binaries (default: ~/.local/bin)
   --libc <auto|gnu|musl>    Linux C library variant (default: auto; prefers musl on musl or glibc < 2.35)
   --client <name>           Configure hook client: antigravity | codex
-  --url <url>               Remote shiyid server URL (e.g. https://shiyi.example.com)
-  --token <token>           Bearer API token for remote shiyid server
-  --namespace <ns>          Memory namespace (default: default)
+  --url <url>               Remote shiyid server URL (reuses saved ~/.config/shiyi/client.json if omitted)
+  --token <token>           Bearer API token for remote shiyid server (persisted and reused for matching URL)
+  --namespace <ns>          Memory namespace (default: saved namespace or default)
   --local                   Configure local embedded SQLite mode (~/.config/shiyi/shiyi.db)
   --server                  Generate ~/.config/shiyi/server.env via shiyid init
   --force                   Overwrite existing Codex hooks.json if present
@@ -47,6 +54,70 @@ need_cmd() {
 
 json_escape() {
   printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+strip_trailing_slashes() {
+  printf '%s' "$1" | sed 's:/*$::'
+}
+
+sh_single_quote_escape() {
+  printf '%s' "$1" | sed "s/'/'\\\\''/g"
+}
+
+read_json_string() {
+  file="$1"
+  key="$2"
+  [ -f "$file" ] || return 0
+  awk -v k="$key" '
+    BEGIN { buf = "" }
+    { buf = buf $0 "\n" }
+    END {
+      pat = "\"" k "\"[[:space:]]*:[[:space:]]*\""
+      if (match(buf, pat)) {
+        rest = substr(buf, RSTART + RLENGTH)
+        out = ""
+        i = 1
+        len = length(rest)
+        while (i <= len) {
+          c = substr(rest, i, 1)
+          if (c == "\\") {
+            if (i + 1 <= len) {
+              n = substr(rest, i + 1, 1)
+              if (n == "\"" || n == "\\" || n == "/") out = out n
+              else if (n == "n") out = out "\n"
+              else if (n == "r") out = out "\r"
+              else if (n == "t") out = out "\t"
+              else out = out "\\" n
+              i += 2
+              continue
+            }
+          }
+          if (c == "\"") break
+          out = out c
+          i++
+        }
+        printf "%s", out
+      }
+    }
+  ' "$file"
+}
+
+read_json_uint() {
+  file="$1"
+  key="$2"
+  [ -f "$file" ] || return 0
+  awk -v k="$key" '
+    BEGIN { buf = "" }
+    { buf = buf $0 "\n" }
+    END {
+      pat = "\"" k "\"[[:space:]]*:[[:space:]]*[0-9]+"
+      if (match(buf, pat)) {
+        seg = substr(buf, RSTART, RLENGTH)
+        sub(/^.*:[[:space:]]*/, "", seg)
+        printf "%s", seg
+      }
+    }
+  ' "$file"
 }
 
 parse_args() {
@@ -75,16 +146,19 @@ parse_args() {
       --url)
         [ $# -ge 2 ] || die "--url requires a value"
         URL="$2"
+        URL_SET=1
         shift 2
         ;;
       --token)
         [ $# -ge 2 ] || die "--token requires a value"
         TOKEN="$2"
+        TOKEN_SET=1
         shift 2
         ;;
       --namespace)
         [ $# -ge 2 ] || die "--namespace requires a value"
         NAMESPACE="$2"
+        NAMESPACE_SET=1
         shift 2
         ;;
       --local)
@@ -115,8 +189,65 @@ parse_args() {
   if [ -n "$CLIENT" ] && [ "$CLIENT" != "antigravity" ] && [ "$CLIENT" != "codex" ]; then
     die "Unsupported --client '${CLIENT}'; expected 'antigravity' or 'codex'"
   fi
-  if [ "$LOCAL_MODE" -eq 1 ] && [ -n "$URL" ]; then
+  if [ "$LOCAL_MODE" -eq 1 ] && [ "$URL_SET" -eq 1 ]; then
     die "Use either --local or --url, not both"
+  fi
+  if [ "$LOCAL_MODE" -eq 0 ]; then
+    if [ "$URL_SET" -eq 0 ] && [ -n "${SHIYI_URL:-}" ]; then
+      URL="$SHIYI_URL"
+    fi
+    if [ "$TOKEN_SET" -eq 0 ] && [ -n "${SHIYI_TOKEN:-}" ]; then
+      TOKEN="$SHIYI_TOKEN"
+    fi
+  fi
+  if [ "$NAMESPACE_SET" -eq 0 ] && [ -n "${SHIYI_NAMESPACE:-}" ]; then
+    NAMESPACE="$SHIYI_NAMESPACE"
+    NAMESPACE_SET=1
+  fi
+}
+
+load_saved_client_config() {
+  cfg_path="${CONFIG_DIR}/client.json"
+  [ -f "$cfg_path" ] || return 0
+
+  SAVED_URL="$(read_json_string "$cfg_path" url)"
+  SAVED_TOKEN="$(read_json_string "$cfg_path" token)"
+  SAVED_NAMESPACE="$(read_json_string "$cfg_path" namespace)"
+  SAVED_TIMEOUT_MS="$(read_json_uint "$cfg_path" resolve_timeout_ms)"
+
+  if [ "$LOCAL_MODE" -eq 1 ]; then
+    return 0
+  fi
+
+  reused_url=0
+  reused_token=0
+
+  if [ -z "$URL" ] && [ -n "$SAVED_URL" ]; then
+    URL="$SAVED_URL"
+    reused_url=1
+  fi
+
+  url_norm="$(strip_trailing_slashes "$URL")"
+  saved_url_norm="$(strip_trailing_slashes "$SAVED_URL")"
+
+  if [ -z "$TOKEN" ] && [ -n "$SAVED_TOKEN" ] && [ -n "$url_norm" ]; then
+    if [ "$url_norm" = "$saved_url_norm" ]; then
+      TOKEN="$SAVED_TOKEN"
+      reused_token=1
+    elif [ -n "$saved_url_norm" ]; then
+      printf 'Note: Saved token in %s belongs to %s; pass --token for %s if required.\n' \
+        "$cfg_path" "$saved_url_norm" "$url_norm"
+    fi
+  fi
+
+  if [ "$NAMESPACE_SET" -eq 0 ] && [ -n "$SAVED_NAMESPACE" ]; then
+    NAMESPACE="$SAVED_NAMESPACE"
+  fi
+
+  if [ "$reused_token" -eq 1 ]; then
+    printf 'Reusing saved token for %s from %s\n' "$url_norm" "$cfg_path"
+  elif [ "$reused_url" -eq 1 ]; then
+    printf 'Reusing saved server URL %s from %s\n' "$url_norm" "$cfg_path"
   fi
 }
 
@@ -235,27 +366,30 @@ write_client_config() {
   ns_esc="$(json_escape "$NAMESPACE")"
 
   if [ -n "$URL" ]; then
-    url_clean="${URL%/}"
+    url_clean="$(strip_trailing_slashes "$URL")"
+    saved_url_clean="$(strip_trailing_slashes "$SAVED_URL")"
+    if [ -f "$cfg_path" ] && [ "$url_clean" = "$saved_url_clean" ] && [ "$TOKEN" = "$SAVED_TOKEN" ] && [ "$NAMESPACE" = "${SAVED_NAMESPACE:-default}" ]; then
+      return 0
+    fi
     url_esc="$(json_escape "$url_clean")"
     (
       umask 077
-      if [ -n "$TOKEN" ]; then
-        tok_esc="$(json_escape "$TOKEN")"
-        cat > "$cfg_path" <<EOF
-{
-  "url": "${url_esc}",
-  "token": "${tok_esc}",
-  "namespace": "${ns_esc}"
-}
-EOF
-      else
-        cat > "$cfg_path" <<EOF
-{
-  "url": "${url_esc}",
-  "namespace": "${ns_esc}"
-}
-EOF
-      fi
+      {
+        printf '{\n'
+        printf '  "url": "%s",\n' "$url_esc"
+        if [ -n "$TOKEN" ]; then
+          tok_esc="$(json_escape "$TOKEN")"
+          printf '  "token": "%s",\n' "$tok_esc"
+        fi
+        if [ -n "$SAVED_TIMEOUT_MS" ]; then
+          printf '  "namespace": "%s",\n' "$ns_esc"
+          printf '  "resolve_timeout_ms": %s\n' "$SAVED_TIMEOUT_MS"
+        else
+          printf '  "namespace": "%s"\n' "$ns_esc"
+        fi
+        printf '}\n'
+      } > "$cfg_path"
+      chmod 600 "$cfg_path"
     )
     printf 'Wrote remote client config to %s\n' "$cfg_path"
   elif [ "$LOCAL_MODE" -eq 1 ]; then
@@ -268,8 +402,11 @@ EOF
   "namespace": "${ns_esc}"
 }
 EOF
+      chmod 600 "$cfg_path"
     )
     printf 'Wrote local SQLite client config to %s\n' "$cfg_path"
+  elif [ -n "$TOKEN" ]; then
+    printf 'Warning: --token was provided without --url and no saved URL exists in %s; token was not written.\n' "$cfg_path" >&2
   fi
 }
 
@@ -343,37 +480,19 @@ EOF
   mkdir -p "${skill_dir}"
   "${BIN_DIR}/shiyi" skill > "${skill_dir}/SKILL.md"
 
-  if [ -n "$URL" ]; then
-    mcp_url="$(json_escape "${URL%/}/mcp")"
-    (
-      umask 077
-      if [ -n "$TOKEN" ]; then
-        tok_esc="$(json_escape "$TOKEN")"
-        cat > "${plugin_dir}/mcp_config.json" <<EOF
+  shiyi_bin="$(json_escape "${BIN_DIR}/shiyi")"
+  cat > "${plugin_dir}/mcp_config.json" <<EOF
 {
   "mcpServers": {
     "shiyi": {
-      "url": "${mcp_url}",
-      "headers": {
-        "Authorization": "Bearer ${tok_esc}"
-      }
+      "command": "${shiyi_bin}",
+      "args": [
+        "mcp"
+      ]
     }
   }
 }
 EOF
-      else
-        cat > "${plugin_dir}/mcp_config.json" <<EOF
-{
-  "mcpServers": {
-    "shiyi": {
-      "url": "${mcp_url}"
-    }
-  }
-}
-EOF
-      fi
-    )
-  fi
 
   printf 'Configured Antigravity plugin in %s\n' "$plugin_dir"
 }
@@ -459,26 +578,17 @@ EOF
   "${BIN_DIR}/shiyi" skill > "${skill_dir}/SKILL.md"
   printf 'Installed Codex memory-organize skill in %s\n' "$skill_dir"
 
-  if [ -n "$URL" ]; then
-    cfg_toml="${codex_dir}/config.toml"
-    if [ -f "$cfg_toml" ] && grep -q '^\[mcp_servers\.shiyi\]' "$cfg_toml"; then
-      printf 'Codex MCP entry [mcp_servers.shiyi] already exists in %s; left unchanged.\n' "$cfg_toml"
-    else
-      mcp_url="$(json_escape "${URL%/}/mcp")"
-      (
-        umask 077
-        {
-          printf '\n[mcp_servers.shiyi]\n'
-          printf 'url = "%s"\n' "$mcp_url"
-          if [ -n "$TOKEN" ]; then
-            tok_esc="$(json_escape "$TOKEN")"
-            printf '\n[mcp_servers.shiyi.http_headers]\n'
-            printf 'Authorization = "Bearer %s"\n' "$tok_esc"
-          fi
-        } >> "$cfg_toml"
-      )
-      printf 'Added [mcp_servers.shiyi] to %s\n' "$cfg_toml"
-    fi
+  cfg_toml="${codex_dir}/config.toml"
+  if [ -f "$cfg_toml" ] && grep -q '^\[mcp_servers\.shiyi\]' "$cfg_toml"; then
+    printf 'Codex MCP entry [mcp_servers.shiyi] already exists in %s; left unchanged.\n' "$cfg_toml"
+  else
+    shiyi_bin="$(json_escape "${BIN_DIR}/shiyi")"
+    {
+      printf '\n[mcp_servers.shiyi]\n'
+      printf 'command = "%s"\n' "$shiyi_bin"
+      printf 'args = ["mcp"]\n'
+    } >> "$cfg_toml"
+    printf 'Added [mcp_servers.shiyi] (stdio bridge via shiyi mcp) to %s\n' "$cfg_toml"
   fi
 }
 
@@ -507,11 +617,52 @@ EOF
     "$env_path" "$REPO"
 }
 
+detect_shell_rc() {
+  shell_name="$(basename "${SHELL:-}")"
+  case "$shell_name" in
+    zsh)
+      if [ -n "${ZDOTDIR:-}" ] && [ "$ZDOTDIR" != "$HOME" ]; then
+        printf '%s/.zshrc' "$ZDOTDIR"
+      else
+        printf '%s/.zshrc' '~'
+      fi
+      ;;
+    bash)
+      if [ "$(uname -s)" = "Darwin" ] && [ -f "$HOME/.bash_profile" ] && [ ! -f "$HOME/.bashrc" ]; then
+        printf '%s/.bash_profile' '~'
+      else
+        printf '%s/.bashrc' '~'
+      fi
+      ;;
+    fish)
+      if [ -n "${XDG_CONFIG_HOME:-}" ] && [ "$XDG_CONFIG_HOME" != "$HOME/.config" ]; then
+        printf '%s/fish/config.fish' "$XDG_CONFIG_HOME"
+      else
+        printf '%s/.config/fish/config.fish' '~'
+      fi
+      ;;
+    ksh)
+      printf '%s/.kshrc' '~'
+      ;;
+    *)
+      printf '%s/.profile' '~'
+      ;;
+  esac
+}
+
 check_path() {
   case ":${PATH}:" in
     *":${BIN_DIR}:"*) ;;
     *)
-      printf 'Note: %s is not in your PATH. Add it with:\n  export PATH="%s:$%s"\n' "$BIN_DIR" "$BIN_DIR" "PATH"
+      rc_file="$(detect_shell_rc)"
+      bin_dir_sq="$(sh_single_quote_escape "$BIN_DIR")"
+      if [ "$(basename "${SHELL:-}")" = "fish" ]; then
+        printf 'Note: %s is not in your PATH. Add it with:\n  set -gx PATH "%s" $%s\n' "$BIN_DIR" "$BIN_DIR" "PATH"
+        printf "Or persist it in %s:\n  echo 'set -gx PATH \"%s\" \$PATH' >> %s\n" "$rc_file" "$bin_dir_sq" "$rc_file"
+      else
+        printf 'Note: %s is not in your PATH. Add it with:\n  export PATH="%s:$%s"\n' "$BIN_DIR" "$BIN_DIR" "PATH"
+        printf "Or persist it in %s:\n  echo 'export PATH=\"%s:\$PATH\"' >> %s\n" "$rc_file" "$bin_dir_sq" "$rc_file"
+      fi
       ;;
   esac
 }
@@ -527,6 +678,7 @@ main() {
   target="$(detect_target)"
   tag="$(resolve_version)"
   install_binaries "$tag" "$target"
+  load_saved_client_config
   write_client_config
 
   case "$CLIENT" in

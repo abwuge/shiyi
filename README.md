@@ -87,20 +87,18 @@ Install and configure a hook client (`-Client antigravity` or `-Client codex`) o
 
 ### 1. MCP-Compatible Clients
 
-Any client that supports **Streamable HTTP MCP** can connect directly to `/mcp`:
-
-- **Bearer authentication**: Send `Authorization: Bearer <api-token>` in MCP request headers.
-- **OAuth 2.1**: Embedded Dynamic Client Registration, PKCE S256, and persistent rotating refresh tokens for hosted clients such as ChatGPT Apps and Connectors ([clients/chatgpt/README.md](clients/chatgpt/README.md)).
+- **Local stdio MCP bridge (`shiyi mcp`)**: Recommended for local coding agents (Antigravity, Codex, Claude Code, Cursor, etc.). Agent configs invoke `shiyi mcp` with no embedded secrets; `shiyi` reads credentials centrally from `~/.config/shiyi/client.json`, `~/.config/shiyi/.env` (or `SHIYI_ENV_FILE`), or environment variables (`SHIYI_URL`, `SHIYI_TOKEN`, `SHIYI_DB`), supporting both remote `shiyid` and local embedded SQLite mode.
+- **Streamable HTTP MCP (`/mcp`)**: Any remote or hosted client can connect directly to `/mcp` using either Bearer authentication (`Authorization: Bearer <api-token>`) or **OAuth 2.1** (embedded Dynamic Client Registration, PKCE S256, and persistent rotating refresh tokens for clients such as ChatGPT Apps and Connectors, see [clients/chatgpt/README.md](clients/chatgpt/README.md)).
 - Exposes `memory_resolve`, `memory_search`, `memory_get`, `memory_propose`, `memory_explain`, `memory_undo_batch`, `memory_lifecycle`, `memory_maintain`, `memory_audit`, and `memory_invocations`.
 
 ### 2. Hook-Protocol-Compatible Clients
 
-Clients with command-based lifecycle hooks (`SessionStart`, `PreInvocation` / `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`) pair `shiyi-hook` with MCP for automatic startup memory guidelines and L0/L1 context injection, tool-error diagnostics, and `user_explicit` hard-blocking on `PreToolUse`:
+Clients with command-based lifecycle hooks (`SessionStart`, `PreInvocation` / `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`) pair `shiyi-hook` with `shiyi mcp` for automatic startup memory guidelines and L0/L1 context injection, tool-error diagnostics, and `user_explicit` hard-blocking on `PreToolUse`:
 
-- **Antigravity** (`clients/antigravity/`): Native plugin bundling lifecycle hooks, Streamable HTTP MCP config, and the built-in `shiyi-memory-organize` skill.
-- **Codex** (`clients/codex/`): `shiyi-hook --host codex` with `~/.codex/hooks.json`, built-in `shiyi-memory-organize` skill, and Streamable HTTP MCP ([clients/codex/README.md](clients/codex/README.md)).
+- **Antigravity** (`clients/antigravity/`): Native plugin bundling lifecycle hooks, `shiyi mcp` stdio config, and the built-in `shiyi-memory-organize` skill.
+- **Codex** (`clients/codex/`): `shiyi-hook --host codex` with `~/.codex/hooks.json`, built-in `shiyi-memory-organize` skill, and `shiyi mcp` stdio config ([clients/codex/README.md](clients/codex/README.md)).
 
-`shiyi-hook` works against either a remote `shiyid` server or a local embedded SQLite database.
+Both `shiyi-hook` and `shiyi mcp` share the same Shiyi client config (`client.json` / `.env`) and work against either a remote `shiyid` server or a local embedded SQLite database.
 
 ## Trust and Lifecycle Boundaries
 

@@ -1,6 +1,6 @@
 # Connecting OpenAI Codex to Shiyi (拾遗)
 
-Shiyi integrates with Codex CLI via both **lifecycle hooks** (`~/.codex/hooks.json`) for proactive L0/L1 memory injection and **Streamable HTTP MCP** (`~/.codex/config.toml`) for explicit `memory_*` tools.
+Shiyi integrates with Codex CLI via both **lifecycle hooks** (`~/.codex/hooks.json`) for proactive L0/L1 memory injection and **stdio MCP** (`shiyi mcp` in `~/.codex/config.toml`) for explicit `memory_*` tools. Credentials stay managed solely by Shiyi (`~/.config/shiyi/client.json` and/or `~/.config/shiyi/.env`), so no token is stored in `~/.codex/config.toml`.
 
 ## 1. Install Binaries and Client Config
 
@@ -15,18 +15,18 @@ Place `shiyi` and `shiyi-hook` on `PATH` (for example `~/.local/bin/`), then cre
 }
 ```
 
+Alternatively, store `SHIYI_TOKEN` (and optionally `SHIYI_URL`) in `~/.config/shiyi/.env` (or a file pointed to by `SHIYI_ENV_FILE`) when managing secrets with a password or secret manager. For local embedded SQLite mode, set `"db_path"` instead of `"url"`.
+
 ## 2. Enable Hooks
 
 Copy `clients/codex/hooks.json` to `~/.codex/hooks.json` (using full binary path such as `~/.local/bin/shiyi-hook` if `~/.local/bin` is not in Codex's non-interactive `PATH`).
 
-## 3. Configure Streamable HTTP MCP
+## 3. Configure MCP (`shiyi mcp`)
 
 Add to `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.shiyi]
-url = "https://shiyi.example.com/mcp"
-
-[mcp_servers.shiyi.http_headers]
-Authorization = "Bearer <api-token>"
+command = "/Users/<you>/.local/bin/shiyi"
+args = ["mcp"]
 ```
