@@ -1182,7 +1182,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "shiyi-core",
+ "shiyi-engine",
  "shiyi-proto",
  "tempfile",
  "tokio",
@@ -1191,7 +1191,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "shiyi-core"
+name = "shiyi-engine"
 version = "0.0.0-dev"
 dependencies = [
  "reqwest",
@@ -1225,7 +1225,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "shiyi-core",
+ "shiyi-engine",
  "subtle",
  "tempfile",
  "tokio",

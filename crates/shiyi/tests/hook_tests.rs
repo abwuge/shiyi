@@ -7,7 +7,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use shiyi_core::{BatchProposalRequest, MemoryEngine};
+use shiyi_engine::{BatchProposalRequest, MemoryEngine};
 use tempfile::tempdir;
 
 fn run_hook(db: &Path, extra_args: &[&str], event: &str, payload: &Value) -> Value {

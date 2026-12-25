@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
 authors.workspace = true
-description = "Zero-database shared protocol types, secret redaction, and skill assets for Shiyi"
+description = "Sans-I/O protocol schemas, wire constants, secret redaction, and embedded skill assets for Shiyi"
 
 [dependencies]
 serde.workspace = true

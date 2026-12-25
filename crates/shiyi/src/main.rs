@@ -12,7 +12,10 @@ const MODE_TAG: &str = if cfg!(feature = "local") {
 };
 
 #[derive(Parser)]
-#[command(name = "shiyi", about = "Shiyi agent memory client")]
+#[command(
+    name = "shiyi",
+    about = "Shiyi agent memory client (lifecycle hooks and stdio MCP bridge)"
+)]
 struct Cli {
     #[cfg(not(feature = "local"))]
     #[arg(long)]

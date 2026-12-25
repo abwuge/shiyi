@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, env, fs, path::PathBuf};
 
 use serde_json::Value;
 #[cfg(feature = "local")]
-use shiyi_core::embed::EmbeddingConfig;
+use shiyi_engine::embed::EmbeddingConfig;
 use shiyi_proto::DEFAULT_NAMESPACE;
 
 #[derive(Debug, Clone, Default)]

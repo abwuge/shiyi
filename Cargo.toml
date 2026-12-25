@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
     "crates/shiyi-proto",
-    "crates/shiyi-core",
+    "crates/shiyi-engine",
     "crates/shiyi",
     "crates/shiyid",
 ]
@@ -13,7 +13,7 @@ edition = "2024"
 rust-version = "1.88"
 license-file = "LICENSE"
 authors = ["Hanxun Wu <abwuge@163.com>"]
-description = "Shiyi: agent-first long-term memory engine with proactive injection and centralized sync"
+description = "Shiyi: long-term memory system for AI agents with proactive lifecycle hooks and MCP"
 
 [workspace.dependencies]
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "http2", "json", "query", "tokio"] }

@@ -18,7 +18,7 @@ use shiyi::{
     mcp_stdio::serve_stdio_io,
 };
 #[cfg(not(feature = "local"))]
-use shiyi_core::{MemoryEngine, mcp::handle_mcp_request};
+use shiyi_engine::{MemoryEngine, mcp::handle_mcp_request};
 #[cfg(not(feature = "local"))]
 use shiyi_proto::{EventKind, ResolveContext, ResolveEvent, VERSION};
 use tempfile::tempdir;

@@ -1,4 +1,4 @@
-//! Shiyi synchronous core memory engine, MCP dispatcher, embeddings, and telemetry.
+//! Shiyi memory engine: SQLite WAL + FTS5 storage, hybrid retrieval, audit diagnostics, embeddings, MCP dispatch, and invocation telemetry.
 
 pub mod audit;
 pub mod embed;

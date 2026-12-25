@@ -1,4 +1,4 @@
-use shiyi_core::{
+use shiyi_engine::{
     ActorRole, BatchProposalRequest, ClaimDraft, ClaimKind, ClaimStatus, Conditions, ContextAction,
     DirectiveLevel, EventKind, MemoryEngine, ProposalInput, ProposalOp, ProposalVerdict,
     ResolveContext, ResolveEvent, Scope, SourceKind, redact_secrets,
@@ -344,12 +344,12 @@ struct MockSemanticEmbedder {
     calls: std::sync::atomic::AtomicUsize,
 }
 
-impl shiyi_core::Embedder for MockSemanticEmbedder {
+impl shiyi_engine::Embedder for MockSemanticEmbedder {
     fn model_id(&self) -> &str {
         "mock-embed@4"
     }
 
-    fn embed(&self, text: &str) -> shiyi_core::Result<Vec<f32>> {
+    fn embed(&self, text: &str) -> shiyi_engine::Result<Vec<f32>> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let lower = text.to_ascii_lowercase();
         if lower.contains("gateway") || lower.contains("caddy") || text.contains("网关超时") {

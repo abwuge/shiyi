@@ -1,7 +1,7 @@
 #![cfg(feature = "local")]
 
 use shiyi::{backend::Backend, config::ResolvedClientConfig};
-use shiyi_core::{
+use shiyi_engine::{
     ActorRole, BatchProposalRequest, ClaimDraft, ClaimKind, Conditions, DirectiveLevel, EventKind,
     MemoryEngine, ProposalInput, ProposalOp, ResolveContext, ResolveEvent, Scope, SourceKind,
 };

@@ -1,4 +1,4 @@
-//! Shared zero-database protocol types, text helpers, and skill assets for Shiyi.
+//! Sans-I/O protocol schemas, wire constants, secret redaction, token estimation, and embedded skill assets for Shiyi.
 
 pub mod audit;
 pub mod claim;

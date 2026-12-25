@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use serde_json::json;
-use shiyi_core::{
+use shiyi_engine::{
     AuditOptions, BatchProposalRequest, Embedder, MemoryEngine, ORGANIZE_SKILL, Result,
     audit::audit_memory,
 };

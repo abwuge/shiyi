@@ -13,7 +13,7 @@ use axum::{
 };
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
-use shiyi_core::{
+use shiyi_engine::{
     MemoryEngine, VERSION, VERSION_HEADER,
     embed::EmbeddingConfig,
     mcp::handle_mcp_request,
@@ -27,7 +27,11 @@ use crate::{
 };
 
 #[derive(Parser)]
-#[command(name = "shiyid", version = VERSION, about = "Centralized Shiyi memory server")]
+#[command(
+    name = "shiyid",
+    version = VERSION,
+    about = "Centralized Shiyi Streamable HTTP MCP server"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
 authors.workspace = true
-description = "Centralized HTTP/2, Streamable HTTP MCP, and ChatGPT OAuth 2.1 edge server for Shiyi"
+description = "Centralized Streamable HTTP MCP server with Bearer auth and OAuth 2.1 for Shiyi"
 
 [dependencies]
 axum.workspace = true
@@ -15,7 +15,7 @@ getrandom.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-shiyi-core = { path = "../shiyi-core" }
+shiyi-engine = { path = "../shiyi-engine" }
 subtle.workspace = true
 tokio.workspace = true
 url.workspace = true

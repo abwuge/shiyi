@@ -17,7 +17,7 @@ use std::{sync::Arc, time::Instant};
 use reqwest::Client;
 use serde_json::{Value, json};
 #[cfg(feature = "local")]
-use shiyi_core::{
+use shiyi_engine::{
     MemoryEngine,
     mcp::{handle_mcp_request, log_resolve_invocation},
     runtime::{open_runtime, spawn_backfill},

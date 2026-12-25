@@ -5,12 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
 authors.workspace = true
-description = "Shiyi client binary: thin remote client (default) or full local standalone (--no-default-features --features local)"
+description = "Shiyi agent client providing lifecycle hooks and stdio MCP bridge (remote or standalone local build)"
 
 [features]
 default = ["remote"]
 remote = ["dep:reqwest", "dep:url"]
-local = ["dep:shiyi-core"]
+local = ["dep:shiyi-engine"]
 
 [lib]
 name = "shiyi"
@@ -25,7 +25,7 @@ clap.workspace = true
 reqwest = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-shiyi-core = { path = "../shiyi-core", optional = true }
+shiyi-engine = { path = "../shiyi-engine", optional = true }
 shiyi-proto = { path = "../shiyi-proto" }
 tokio.workspace = true
 url = { workspace = true, optional = true }
@@ -33,5 +33,5 @@ uuid.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
-shiyi-core = { path = "../shiyi-core" }
+shiyi-engine = { path = "../shiyi-engine" }
 tempfile = "3.20"

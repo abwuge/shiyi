@@ -1,11 +1,11 @@
 [package]
-name = "shiyi-core"
+name = "shiyi-engine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
 authors.workspace = true
-description = "Synchronous SQLite WAL + FTS5 core memory engine for Shiyi"
+description = "SQLite WAL + FTS5 memory engine, hybrid retrieval, audit diagnostics, MCP dispatcher, and telemetry for Shiyi"
 
 [dependencies]
 reqwest.workspace = true

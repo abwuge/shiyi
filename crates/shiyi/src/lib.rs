@@ -1,4 +1,4 @@
-//! Shiyi client library: unified remote/local backend, config, ledger, lifecycle hooks, and stdio MCP.
+//! Shiyi agent client: lifecycle hooks, stdio MCP bridge, delivery ledger, and compile-time remote/local backends.
 
 #[cfg(not(any(feature = "remote", feature = "local")))]
 compile_error!("shiyi requires either the `remote` (default) or `local` feature");
