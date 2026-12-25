@@ -46,7 +46,7 @@ Evaluate candidates along both axes:
 
 - Write all memory titles, cues, and bodies in pure English (except quoted proper names). Use `[Baseline] / [Deviation] / [Result] / [Reusable judgment]` for reusable behavioral or troubleshooting lessons.
 - Submit all organizer mutations in **one** `memory_propose` call with `actor_role: "organizer"` so the entire consolidation is atomic and reversible via `memory_undo_batch(batch_id)`:
-  - Allowed operations: `update` / `supersede` non-`user_explicit` claims (with `expected_rev`), `fold_duplicate`, `link`, and `archive` non-`user_explicit` entries.
+  - Allowed operations: `update` / `supersede` non-`user_explicit` claims (with `expected_rev`), `link`, and `archive` non-`user_explicit` entries.
   - Forbidden for `organizer`: rewriting or archiving `user_explicit` claims, widening `scope`, elevating `directive_level` to `mandatory_block`, or `purge`.
 - If a `user_explicit` claim appears stale, contradictory, or mis-scoped, do not bypass governance—list it in your report as a concrete recommendation for explicit user approval.
 - **Anti-thrash rule**: Do not revise the same claim repeatedly within one session; converge all edits for a claim into one clean update.

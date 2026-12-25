@@ -19,7 +19,6 @@ sha2.workspace = true
 shiyi-core = { path = "../shiyi-core" }
 subtle.workspace = true
 tokio.workspace = true
-tokio-stream.workspace = true
 url.workspace = true
 uuid.workspace = true
 

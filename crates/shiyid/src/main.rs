@@ -2,17 +2,14 @@ mod auth;
 mod embed;
 mod oauth;
 
-use std::{convert::Infallible, net::SocketAddr, path::PathBuf, sync::Arc, time::Instant};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Instant};
 
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::StatusCode,
     middleware::{self, Next},
-    response::{
-        IntoResponse, Response,
-        sse::{Event as SseEvent, KeepAlive, Sse},
-    },
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use clap::{Args, Parser, Subcommand};
@@ -21,12 +18,9 @@ use serde_json::{Value, json};
 use shiyi_core::{
     ActorRole, BatchProposalRequest, ClaimStatus, CoreError, DEFAULT_NAMESPACE, MemoryEngine,
     ResolveContext, ResolveEvent,
-    audit::{AuditOptions, audit_memory},
     mcp::handle_mcp_request,
     telemetry::{InvocationLogger, InvocationQuery, InvocationRecord, summarize_resolve_plan},
 };
-use tokio::sync::broadcast;
-use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 
 use crate::{
     auth::{AuthGuard, CallerIdentity},
@@ -85,8 +79,6 @@ struct AppState {
     auth: Arc<AuthGuard>,
     oauth_enabled: bool,
     embedding_model: Option<String>,
-    events_tx: broadcast::Sender<String>,
-    data_dir: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -135,15 +127,6 @@ struct TransitionBody {
 #[derive(Deserialize)]
 struct MaintainBody {
     undo_retention_days: Option<u64>,
-}
-#[derive(Deserialize)]
-struct ChangesQuery {
-    #[serde(default = "default_ns")]
-    namespace: String,
-    #[serde(default)]
-    since_seq: u64,
-    #[serde(default = "default_limit")]
-    limit: usize,
 }
 #[derive(Deserialize)]
 struct StatsQuery {
@@ -238,8 +221,6 @@ async fn serve(a: ServeArgs) {
         auth: Arc::new(AuthGuard::new(a.api_token, oauth.clone())),
         oauth_enabled,
         embedding_model: active_embed_model.clone(),
-        events_tx: broadcast::channel(256).0,
-        data_dir: a.data_dir,
     });
     let protected = Router::new()
         .route("/v1/resolve", post(v1_resolve))
@@ -250,12 +231,8 @@ async fn serve(a: ServeArgs) {
         .route("/v1/claims/lookup", post(v1_lookup))
         .route("/v1/claims/{id}/{action}", post(v1_transition))
         .route("/v1/maintain", post(v1_maintain))
-        .route("/v1/audit", get(v1_audit))
-        .route("/v1/changes", get(v1_changes))
         .route("/v1/invocations", get(v1_invocations_list))
         .route("/v1/invocations/stats", get(v1_invocations_stats))
-        .route("/v1/events", get(v1_events))
-        .route("/v1/snapshot", post(v1_snapshot))
         .route(
             "/mcp",
             post(mcp_post).delete(|| async { StatusCode::NO_CONTENT }),
@@ -512,22 +489,15 @@ async fn v1_propose_batch(
     if b.actor_id.is_empty() || b.actor_id == "agent" {
         b.actor_id = c.caller_id.clone();
     }
-    let (rec, role, n, tx) = (
+    let (rec, role, n) = (
         rest_rec("propose", &c, &b.namespace),
         b.actor_role.as_str().to_string(),
         b.proposals.len(),
-        s.events_tx.clone(),
     );
     run_logged(
         s,
         rec,
-        move |e| {
-            let res = e.submit_batch(&b)?;
-            let _ = tx.send(
-                json!({ "change_seq": res.change_seq, "batch_id": res.batch_id }).to_string(),
-            );
-            Ok(res)
-        },
+        move |e| e.submit_batch(&b),
         move |res, r| {
             r.result_count = res.outcomes.len();
             r.meta = json!({ "batch_id": res.batch_id, "actor_role": role, "proposal_count": n,
@@ -544,18 +514,11 @@ async fn v1_undo_batch(
 ) -> Response {
     let mut rec = rest_rec("undo", &c, DEFAULT_NAMESPACE);
     rec.query_text = Some(b.batch_id.clone());
-    let (actor, tx) = (b.actor_id.unwrap_or(c.caller_id), s.events_tx.clone());
+    let actor = b.actor_id.unwrap_or(c.caller_id);
     run_logged(
         s,
         rec,
-        move |e| {
-            let res = e.undo_batch(&b.batch_id, &actor, &b.reason)?;
-            let _ = tx.send(
-                json!({ "change_seq": res.change_seq, "undo_batch_id": res.undo_batch_id })
-                    .to_string(),
-            );
-            Ok(res)
-        },
+        move |e| e.undo_batch(&b.batch_id, &actor, &b.reason),
         |res, r| {
             r.result_count = res.reverted_claim_ids.len();
             r.meta = json!({ "conflicts": res.conflicts.len() });
@@ -578,17 +541,15 @@ async fn v1_transition(
     };
     let mut rec = rest_rec("lifecycle", &c, DEFAULT_NAMESPACE);
     rec.query_text = Some(format!("{action}:{id}"));
-    let (actor, tx) = (b.actor_id.unwrap_or(c.caller_id), s.events_tx.clone());
+    let actor = b.actor_id.unwrap_or(c.caller_id);
     run_logged(
         s,
         rec,
         move |e| {
-            let (claim, seq) = e.transition_status(&id, status, b.actor_role, &actor, &b.reason)?;
-            let _ = tx.send(
-                json!({ "change_seq": seq, "claim_id": claim.id, "status": status.as_str() })
-                    .to_string(),
-            );
-            Ok(claim)
+            Ok(
+                e.transition_status(&id, status, b.actor_role, &actor, &b.reason)?
+                    .0,
+            )
         },
         move |claim, r| {
             r.result_count = 1;
@@ -622,44 +583,6 @@ async fn v1_maintain(
     .await
 }
 
-async fn v1_audit(
-    State(s): State<Arc<AppState>>,
-    Extension(c): Extension<CallerIdentity>,
-    Query(opts): Query<AuditOptions>,
-) -> Response {
-    let mut rec = rest_rec(
-        "audit",
-        &c,
-        opts.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE),
-    );
-    rec.project = opts.project.clone();
-    run_logged(
-        s,
-        rec,
-        move |e| audit_memory(e, &opts),
-        |rep, r| r.result_count = rep.summary.active_claims,
-    )
-    .await
-}
-
-async fn v1_changes(
-    State(s): State<Arc<AppState>>,
-    Extension(c): Extension<CallerIdentity>,
-    Query(q): Query<ChangesQuery>,
-) -> Response {
-    let mut rec = rest_rec("changes", &c, &q.namespace);
-    rec.meta = json!({ "since_seq": q.since_seq, "limit": q.limit });
-    run_logged(
-        s,
-        rec,
-        move |e| e.changes_since(&q.namespace, q.since_seq, q.limit),
-        |resp, r| {
-            r.result_count = resp.entries.len();
-        },
-    )
-    .await
-}
-
 async fn v1_invocations_list(
     State(s): State<Arc<AppState>>,
     Query(q): Query<InvocationQuery>,
@@ -675,37 +598,6 @@ async fn v1_invocations_stats(
     Query(q): Query<StatsQuery>,
 ) -> Response {
     run_inv(&s, move |inv| inv.stats(q.since_ms, q.top_n)).await
-}
-
-async fn v1_events(
-    State(s): State<Arc<AppState>>,
-) -> Sse<impl tokio_stream::Stream<Item = Result<SseEvent, Infallible>>> {
-    let stream = BroadcastStream::new(s.events_tx.subscribe()).filter_map(|m| {
-        m.ok()
-            .map(|d| Ok(SseEvent::default().event("change").data(d)))
-    });
-    Sse::new(stream).keep_alive(KeepAlive::default())
-}
-
-async fn v1_snapshot(
-    State(s): State<Arc<AppState>>,
-    Extension(c): Extension<CallerIdentity>,
-) -> Response {
-    if !c.is_admin {
-        return (StatusCode::FORBIDDEN, "admin token required").into_response();
-    }
-    let (eng, dest) = (
-        s.engine.clone(),
-        s.data_dir
-            .join(format!("snapshot-{}.db", uuid::Uuid::now_v7())),
-    );
-    core_result_resp(
-        tokio::task::spawn_blocking(move || {
-            eng.export_snapshot(&dest)?;
-            Ok(json!({ "snapshot_path": dest.display().to_string() }))
-        })
-        .await,
-    )
 }
 
 async fn mcp_post(

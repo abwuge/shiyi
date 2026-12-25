@@ -1,36 +1,30 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     path::Path,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use uuid::Uuid;
 
 use crate::{
     retrieve::{
-        CLAIM_SELECT_C, CLAIM_SELECT_COLS, current_change_seq, explain_query, fetch_changes_since,
-        load_claim_relations, query_claims, resolve_plan, resolve_project_alias,
-        resolve_project_name, row_to_claim, scan_embedding_scores,
+        CLAIM_SELECT_C, CLAIM_SELECT_COLS, current_change_seq, explain_query, load_claim_relations,
+        query_claims, resolve_plan, row_to_claim, scan_embedding_scores,
     },
-    schema::{configure_connection, init_schema},
+    schema::init_schema,
     text::{
         build_fts_query, build_fts_text, claim_embedding_text, now_ms, quantize_i8, redact_secrets,
         sha256_hex,
     },
     types::{
-        ActorRole, BatchProposalRequest, BatchProposalResult, ChangesResponse, Claim, ClaimDetail,
-        ClaimDraft, ClaimStatus, ContextPlan, CoreError, CoreExplainReport,
-        DEFAULT_UNDO_RETENTION_DAYS, DirectiveLevel, Embedder, EventKind, Evidence, EvidenceInput,
-        MaintainReport, ProposalInput, ProposalOp, ProposalOutcome, ProposalVerdict,
-        ResolveContext, ResolveEvent, Result, SourceKind, UndoBatchResult, UndoConflict,
+        ActorRole, BatchProposalRequest, BatchProposalResult, Claim, ClaimDetail, ClaimDraft,
+        ClaimStatus, ContextPlan, CoreError, CoreExplainReport, DEFAULT_UNDO_RETENTION_DAYS,
+        DirectiveLevel, Embedder, EventKind, Evidence, EvidenceInput, MaintainReport,
+        ProposalInput, ProposalOp, ProposalOutcome, ProposalVerdict, ResolveContext, ResolveEvent,
+        Result, SourceKind, UndoBatchResult, UndoConflict,
     },
 };
-
-const READ_POOL_SIZE: usize = 4;
 
 struct AuditCtx<'a> {
     batch_id: &'a str,
@@ -41,9 +35,7 @@ struct AuditCtx<'a> {
 }
 
 pub struct MemoryEngine {
-    writer: Mutex<Connection>,
-    readers: Vec<Mutex<Connection>>,
-    rr: AtomicUsize,
+    conn: Mutex<Connection>,
     embedder: Option<Arc<dyn Embedder>>,
 }
 
@@ -53,32 +45,19 @@ impl MemoryEngine {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             let _ = std::fs::create_dir_all(parent);
         }
-        let writer = Connection::open(path)?;
-        init_schema(&writer)?;
-        let mut readers = Vec::with_capacity(READ_POOL_SIZE);
-        for _ in 0..READ_POOL_SIZE {
-            let conn = Connection::open_with_flags(
-                path,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )?;
-            configure_connection(&conn, true)?;
-            readers.push(Mutex::new(conn));
-        }
+        let conn = Connection::open(path)?;
+        init_schema(&conn)?;
         Ok(Self {
-            writer: Mutex::new(writer),
-            readers,
-            rr: AtomicUsize::new(0),
+            conn: Mutex::new(conn),
             embedder: None,
         })
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        let writer = Connection::open_in_memory()?;
-        init_schema(&writer)?;
+        let conn = Connection::open_in_memory()?;
+        init_schema(&conn)?;
         Ok(Self {
-            writer: Mutex::new(writer),
-            readers: Vec::new(),
-            rr: AtomicUsize::new(0),
+            conn: Mutex::new(conn),
             embedder: None,
         })
     }
@@ -89,19 +68,14 @@ impl MemoryEngine {
     }
 
     pub fn with_reader<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let m = if self.readers.is_empty() {
-            &self.writer
-        } else {
-            &self.readers[self.rr.fetch_add(1, Ordering::Relaxed) % self.readers.len()]
-        };
-        f(&m.lock().unwrap_or_else(|e| e.into_inner()))
+        f(&self.conn.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     fn with_writer_tx<T>(
         &self,
         f: impl FnOnce(&rusqlite::Transaction<'_>, i64) -> Result<T>,
     ) -> Result<T> {
-        let mut conn = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let res = f(&tx, now_ms())?;
         tx.commit()?;
@@ -131,23 +105,6 @@ impl MemoryEngine {
         self.with_reader(|conn| explain_query(conn, query, ctx, event_hint))
     }
 
-    pub fn changes_since(
-        &self,
-        namespace: &str,
-        since_seq: u64,
-        limit: usize,
-    ) -> Result<ChangesResponse> {
-        self.with_reader(|conn| {
-            let (current_seq, full_resync, entries) =
-                fetch_changes_since(conn, namespace, since_seq, limit)?;
-            Ok(ChangesResponse {
-                current_seq,
-                full_resync,
-                entries,
-            })
-        })
-    }
-
     pub fn search(
         &self,
         namespace: &str,
@@ -172,7 +129,6 @@ impl MemoryEngine {
             let prefix_like = key_prefix
                 .filter(|p| !p.is_empty())
                 .map(|p| format!("{p}%"));
-            let resolved_proj = resolve_project_name(conn, namespace, project);
             if query.trim().is_empty() {
                 let sql = format!(
                     "SELECT {CLAIM_SELECT_COLS} FROM claims
@@ -184,12 +140,7 @@ impl MemoryEngine {
                 return query_claims(
                     conn,
                     &sql,
-                    params![
-                        namespace,
-                        resolved_proj.as_deref(),
-                        prefix_like.as_deref(),
-                        cap as i64
-                    ],
+                    params![namespace, project, prefix_like.as_deref(), cap as i64],
                 );
             }
 
@@ -206,13 +157,7 @@ impl MemoryEngine {
                 let rows = query_claims(
                     conn,
                     &sql,
-                    params![
-                        &fts,
-                        namespace,
-                        resolved_proj.as_deref(),
-                        prefix_like.as_deref(),
-                        fetch_cap
-                    ],
+                    params![&fts, namespace, project, prefix_like.as_deref(), fetch_cap],
                 )?;
                 for (rank, c) in rows.into_iter().enumerate() {
                     *rrf.entry(c.id.clone()).or_default() += 1.0 / (60.0 + rank as f32);
@@ -224,7 +169,7 @@ impl MemoryEngine {
                     conn,
                     model_id,
                     namespace,
-                    resolved_proj.as_deref(),
+                    project,
                     prefix_like.as_deref(),
                     false,
                     qvec,
@@ -343,21 +288,6 @@ impl MemoryEngine {
                 relations,
             })
         })
-    }
-
-    pub fn register_project_alias(
-        &self,
-        namespace: &str,
-        alias: &str,
-        project_id: &str,
-    ) -> Result<()> {
-        let conn = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        conn.execute(
-            "INSERT INTO project_aliases(namespace, alias, project_id) VALUES (?1, ?2, ?3)
-             ON CONFLICT(namespace, alias) DO UPDATE SET project_id = excluded.project_id",
-            params![namespace, alias, project_id],
-        )?;
-        Ok(())
     }
 
     pub fn submit_batch(&self, req: &BatchProposalRequest) -> Result<BatchProposalResult> {
@@ -541,11 +471,6 @@ impl MemoryEngine {
             (undo_retention_days.unwrap_or(DEFAULT_UNDO_RETENTION_DAYS) * 86_400_000) as i64;
         self.with_writer_tx(|tx, now| {
             Ok(MaintainReport {
-                expired_proposals: tx.execute(
-                    "UPDATE proposals SET verdict = 'expired'
-                     WHERE verdict = 'deferred' AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?1",
-                    params![now],
-                )?,
                 archived_episodes: tx.execute(
                     "UPDATE claims SET status = 'archived', rev = rev + 1, updated_at_ms = ?1
                      WHERE status = 'active' AND kind = 'episode' AND source_kind = 'autonomous_extract'
@@ -563,18 +488,6 @@ impl MemoryEngine {
                 )?,
             })
         })
-    }
-
-    pub fn export_snapshot<P: AsRef<Path>>(&self, dest: P) -> Result<()> {
-        let path_str = dest
-            .as_ref()
-            .to_str()
-            .ok_or_else(|| CoreError::Validation("invalid snapshot path".into()))?;
-        self.writer
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .execute_batch(&format!("VACUUM INTO '{}';", path_str.replace('\'', "''")))?;
-        Ok(())
     }
 }
 
@@ -700,27 +613,8 @@ fn apply_proposal(
     embedder: Option<&dyn Embedder>,
 ) -> Result<ProposalOutcome> {
     let proposal_id = Uuid::now_v7().to_string();
-    let op_json = serde_json::to_string(&prop.op)?;
     let finish =
         |verdict: ProposalVerdict, reason: String, cid: Option<String>, rev: Option<u64>| {
-            tx.execute(
-                "INSERT INTO proposals(id, batch_id, namespace, actor_role, actor_id, op_json,
-                                   verdict, reason, claim_id, expires_at_ms, created_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![
-                    &proposal_id,
-                    actx.batch_id,
-                    namespace,
-                    actx.actor_role.as_str(),
-                    actx.actor_id,
-                    &op_json,
-                    verdict.as_str(),
-                    &reason,
-                    cid.as_deref(),
-                    prop.expires_at_ms,
-                    actx.now
-                ],
-            )?;
             Ok(ProposalOutcome {
                 proposal_id: proposal_id.clone(),
                 verdict,
@@ -835,7 +729,7 @@ fn apply_proposal(
                 next.body = redact_secrets(b);
             }
             if let Some(s) = scope {
-                next.scope = resolve_project_alias(tx, s)?;
+                next.scope = s.clone();
             }
             if let Some(cond) = conditions {
                 next.conditions = cond.clone();
@@ -894,29 +788,6 @@ fn apply_proposal(
             persist_new_claim(tx, actx, &claim, &prop.evidences, embedder, "create")?;
             add_edge(tx, &claim.id, &old.id, "supersedes", actx.now)?;
             accept("superseded".into(), &claim)
-        }
-        ProposalOp::FoldDuplicate {
-            duplicate_claim_id,
-            canonical_claim_id,
-        } => {
-            if duplicate_claim_id == canonical_claim_id {
-                return reject("cannot fold claim into itself", None);
-            }
-            let (Some(dup), Some(_)) = (
-                load_claim_by_id(tx, duplicate_claim_id)?,
-                load_claim_by_id(tx, canonical_claim_id)?,
-            ) else {
-                return reject("claim not found", None);
-            };
-            add_edge(
-                tx,
-                duplicate_claim_id,
-                canonical_claim_id,
-                "duplicate_of",
-                actx.now,
-            )?;
-            record_change(tx, &dup, "fold_duplicate", actx.now)?;
-            accept(format!("folded display into {canonical_claim_id}"), &dup)
         }
         ProposalOp::Archive {
             claim_id,
@@ -1002,7 +873,7 @@ fn slugify_title(title: &str) -> String {
 }
 
 fn build_claim_from_draft(
-    tx: &Connection,
+    _tx: &Connection,
     namespace: &str,
     draft: &ClaimDraft,
     actor_id: &str,
@@ -1013,7 +884,6 @@ fn build_claim_from_draft(
     if scope.namespace.is_empty() {
         scope.namespace = namespace.to_string();
     }
-    scope = resolve_project_alias(tx, &scope)?;
     let key = draft
         .key
         .as_deref()

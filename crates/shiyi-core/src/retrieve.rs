@@ -10,30 +10,9 @@ use crate::{
         Claim, ClaimKind, ClaimStatus, Conditions, ContextAction, ContextPlan, CoreExplainEntry,
         CoreExplainReport, DEFAULT_L0_TOKEN_BUDGET, DEFAULT_TOTAL_TOKEN_BUDGET, DirectiveLevel,
         EventKind, InvalidationEntry, MAX_L0_TOKEN_BUDGET, PlannedItem, ResolveContext,
-        ResolveEvent, Result, Scope, SourceKind,
+        ResolveEvent, Result, SourceKind,
     },
 };
-
-pub fn resolve_project_name(
-    conn: &Connection,
-    namespace: &str,
-    project: Option<&str>,
-) -> Option<String> {
-    let proj = project?;
-    conn.prepare_cached(
-        "SELECT project_id FROM project_aliases WHERE namespace = ?1 AND alias = ?2",
-    )
-    .ok()?
-    .query_row(params![namespace, proj], |r| r.get(0))
-    .ok()
-    .or_else(|| Some(proj.to_string()))
-}
-
-pub fn resolve_project_alias(conn: &Connection, scope: &Scope) -> Result<Scope> {
-    let mut resolved = scope.clone();
-    resolved.project = resolve_project_name(conn, &scope.namespace, scope.project.as_deref());
-    Ok(resolved)
-}
 
 pub fn row_to_claim(row: &rusqlite::Row<'_>) -> rusqlite::Result<Claim> {
     let scope_json: String = row.get(2)?;
@@ -201,7 +180,7 @@ pub fn evaluate_claim_match(
             None => missed.push("keyword_mismatch".into()),
         }
     }
-    if c.always_boot && matches!(event.kind, EventKind::Boot | EventKind::PreCompact) {
+    if c.always_boot && event.kind == EventKind::Boot {
         matched.push("always_boot".into());
     }
     (missed.is_empty(), matched, missed)
@@ -256,22 +235,6 @@ pub fn fetch_changes_since(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok((current, false, rows))
-}
-
-fn load_folded_map(conn: &Connection, ids: &[String]) -> Result<BTreeMap<String, String>> {
-    let mut map = BTreeMap::new();
-    if ids.is_empty() {
-        return Ok(map);
-    }
-    let mut stmt = conn.prepare_cached(
-        "SELECT dst_id FROM claim_edges WHERE src_id = ?1 AND relation = 'duplicate_of' LIMIT 1",
-    )?;
-    for id in ids {
-        if let Ok(canonical) = stmt.query_row(params![id], |r| r.get::<_, String>(0)) {
-            map.insert(id.clone(), canonical);
-        }
-    }
-    Ok(map)
 }
 
 pub fn scan_embedding_scores(
@@ -330,12 +293,10 @@ fn has_specific_conditions(c: &Conditions) -> bool {
 
 pub fn resolve_plan(
     conn: &Connection,
-    raw_ctx: &ResolveContext,
+    ctx: &ResolveContext,
     event: &ResolveEvent,
 ) -> Result<ContextPlan> {
     let now = now_ms();
-    let mut ctx = raw_ctx.clone();
-    ctx.scope = resolve_project_alias(conn, &raw_ctx.scope)?;
     let ns = &ctx.scope.namespace;
     let event_id = event
         .event_id
@@ -345,14 +306,6 @@ pub fn resolve_plan(
         fetch_changes_since(conn, ns, event.last_change_seq.unwrap_or(0), 128)?;
 
     let mut actions = Vec::new();
-    if invalidations.iter().any(|inv| {
-        matches!(inv.kind.as_str(), "revoke" | "purge" | "supersede")
-            && inv.directive_level == DirectiveLevel::MandatoryBlock
-    }) {
-        actions.push(ContextAction::RebuildPrefix {
-            reason: "high-authority directive changed".into(),
-        });
-    }
 
     let l0_budget = ctx
         .l0_token_budget
@@ -365,7 +318,7 @@ pub fn resolve_plan(
         (Vec::new(), Vec::new(), BTreeSet::new(), 0usize);
 
     // 1. L0 static boot invariants (bounded, deterministic order for KV-cache stability).
-    if matches!(event.kind, EventKind::Boot | EventKind::PreCompact) {
+    if event.kind == EventKind::Boot {
         let sql = format!(
             "SELECT {CLAIM_SELECT_COLS} FROM claims
              WHERE namespace = ?1 AND status = 'active' AND always_boot = 1
@@ -373,7 +326,7 @@ pub fn resolve_plan(
         );
         let mut l0_used = 0usize;
         for claim in query_claims(conn, &sql, params![ns])? {
-            let (ok, reasons, _) = evaluate_claim_match(&claim, &ctx, event, now);
+            let (ok, reasons, _) = evaluate_claim_match(&claim, ctx, event, now);
             let est = estimate_tokens(&claim.title) + estimate_tokens(&claim.cue) + 8;
             if !ok || l0_used + est > l0_budget {
                 continue;
@@ -412,7 +365,7 @@ pub fn resolve_plan(
         {
             continue;
         }
-        let (ok, reasons, _) = evaluate_claim_match(&claim, &ctx, event, now);
+        let (ok, reasons, _) = evaluate_claim_match(&claim, ctx, event, now);
         if !ok {
             continue;
         }
@@ -459,7 +412,7 @@ pub fn resolve_plan(
         {
             return false;
         }
-        let (ok, mut reasons, _) = evaluate_claim_match(&claim, &ctx, event, now);
+        let (ok, mut reasons, _) = evaluate_claim_match(&claim, ctx, event, now);
         if !ok {
             return false;
         }
@@ -562,29 +515,16 @@ pub fn resolve_plan(
         }
     }
 
-    // 5. Collapse display-folded duplicates into canonical claim IDs.
-    let all_cand_ids: Vec<String> = scored_candidates
-        .iter()
-        .map(|(c, _, _, _)| c.id.clone())
-        .collect();
-    let folded_map = load_folded_map(conn, &all_cand_ids)?;
+    // 5. Rank and enforce item/token budgets.
     scored_candidates.sort_by(|a, b| {
         b.3.cmp(&a.3)
             .then_with(|| b.1.total_cmp(&a.1))
             .then_with(|| a.0.id.cmp(&b.0.id))
     });
 
-    let mut canonical_seen = BTreeSet::new();
     for (claim, score, reasons, is_req) in scored_candidates {
         if required.len() + suggestions.len() >= max_items {
             break;
-        }
-        let canonical = folded_map
-            .get(&claim.id)
-            .cloned()
-            .unwrap_or_else(|| claim.id.clone());
-        if !canonical_seen.insert(canonical) {
-            continue;
         }
         let is_diag =
             event.kind == EventKind::ToolResult && claim.kind == ClaimKind::Troubleshooting;
@@ -633,12 +573,10 @@ pub fn load_claim_relations(conn: &Connection, claim_id: &str) -> Result<Vec<(St
 pub fn explain_query(
     conn: &Connection,
     query: &str,
-    raw_ctx: &ResolveContext,
+    ctx: &ResolveContext,
     event_hint: Option<&ResolveEvent>,
 ) -> Result<CoreExplainReport> {
     let now = now_ms();
-    let mut ctx = raw_ctx.clone();
-    ctx.scope = resolve_project_alias(conn, &raw_ctx.scope)?;
     let ns = &ctx.scope.namespace;
     let change_seq = current_change_seq(conn, ns)?;
     let fallback_event = ResolveEvent {
@@ -690,7 +628,7 @@ pub fn explain_query(
             continue;
         }
         let (would_select, matched_reasons, missed_reasons) =
-            evaluate_claim_match(&claim, &ctx, ev, now);
+            evaluate_claim_match(&claim, ctx, ev, now);
         let (evidence_count, independent_origin_count): (usize, usize) = ev_stmt
             .query_row(params![&claim.id], |r| {
                 Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)? as usize))

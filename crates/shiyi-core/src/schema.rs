@@ -18,10 +18,6 @@ CREATE INDEX IF NOT EXISTS idx_claims_ns_key ON claims(namespace, key);
 CREATE INDEX IF NOT EXISTS idx_claims_ns_hash ON claims(namespace, content_hash);
 CREATE INDEX IF NOT EXISTS idx_claims_boot ON claims(namespace, priority, id)
     WHERE always_boot = 1 AND status = 'active';
-CREATE TABLE IF NOT EXISTS project_aliases (
-    namespace TEXT NOT NULL, alias TEXT NOT NULL, project_id TEXT NOT NULL,
-    PRIMARY KEY (namespace, alias)
-);
 CREATE TABLE IF NOT EXISTS evidences (
     id TEXT PRIMARY KEY, namespace TEXT NOT NULL,
     claim_id TEXT REFERENCES claims(id) ON DELETE SET NULL,
@@ -29,13 +25,6 @@ CREATE TABLE IF NOT EXISTS evidences (
     summary TEXT NOT NULL, observed_at_ms INTEGER NOT NULL, created_by TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_evidences_claim ON evidences(claim_id);
-CREATE TABLE IF NOT EXISTS proposals (
-    id TEXT PRIMARY KEY, batch_id TEXT NOT NULL, namespace TEXT NOT NULL,
-    actor_role TEXT NOT NULL, actor_id TEXT NOT NULL, op_json TEXT NOT NULL,
-    verdict TEXT NOT NULL, reason TEXT NOT NULL, claim_id TEXT,
-    expires_at_ms INTEGER, created_at_ms INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_proposals_verdict ON proposals(namespace, verdict, expires_at_ms);
 CREATE TABLE IF NOT EXISTS claim_edges (
     src_id TEXT NOT NULL REFERENCES claims(id) ON DELETE CASCADE,
     dst_id TEXT NOT NULL REFERENCES claims(id) ON DELETE CASCADE,
@@ -79,19 +68,11 @@ CREATE TRIGGER IF NOT EXISTS claims_au AFTER UPDATE OF fts_text ON claims BEGIN
 END;
 "#;
 
-pub fn configure_connection(conn: &Connection, read_only: bool) -> Result<()> {
+pub fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
          PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA cache_size = -16000;",
     )?;
-    if read_only {
-        conn.execute_batch("PRAGMA query_only = ON;")?;
-    }
-    Ok(())
-}
-
-pub fn init_schema(conn: &Connection) -> Result<()> {
-    configure_connection(conn, false)?;
     conn.execute_batch(SCHEMA_SQL)?;
     Ok(())
 }

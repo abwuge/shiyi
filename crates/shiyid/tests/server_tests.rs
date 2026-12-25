@@ -297,7 +297,7 @@ async fn mcp_discovery_challenge_and_tools_list_expose_oauth_and_schemas() {
             .as_array()
             .unwrap()
             .len(),
-        7
+        6
     );
     let resolve = tools
         .iter()

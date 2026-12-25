@@ -192,12 +192,9 @@ pub enum EventKind {
     UserMessage,
     ToolCall,
     ToolResult,
-    ModelMessage,
-    PreCompact,
 }
 impl_str_enum!(EventKind, UserMessage,
-    Boot => "boot", UserMessage => "user_message", ToolCall => "tool_call",
-    ToolResult => "tool_result", ModelMessage => "model_message", PreCompact => "pre_compact",
+    Boot => "boot", UserMessage => "user_message", ToolCall => "tool_call", ToolResult => "tool_result",
 );
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,10 +329,6 @@ pub enum ProposalOp {
         expected_rev: Option<u64>,
         draft: ClaimDraft,
     },
-    FoldDuplicate {
-        duplicate_claim_id: String,
-        canonical_claim_id: String,
-    },
     Archive {
         claim_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -370,10 +363,9 @@ pub enum ProposalVerdict {
     Accepted,
     Rejected,
     Deferred,
-    Expired,
 }
 impl_str_enum!(ProposalVerdict, Rejected,
-    Accepted => "accepted", Rejected => "rejected", Deferred => "deferred", Expired => "expired",
+    Accepted => "accepted", Rejected => "rejected", Deferred => "deferred",
 );
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -478,9 +470,6 @@ pub struct InvalidationEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ContextAction {
-    None,
-    RebuildPrefix { reason: String },
-    StartNewContext { reason: String },
     BlockTool { claim_id: String, reason: String },
 }
 
@@ -531,15 +520,7 @@ pub struct UndoBatchResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChangesResponse {
-    pub current_seq: u64,
-    pub full_resync: bool,
-    pub entries: Vec<InvalidationEntry>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MaintainReport {
-    pub expired_proposals: usize,
     pub archived_episodes: usize,
     pub pruned_audit_snapshots: usize,
     pub pruned_idempotency_keys: usize,

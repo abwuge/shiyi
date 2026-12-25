@@ -35,7 +35,7 @@
           "required": ["kind"],
           "properties": {
             "event_id": { "type": "string" },
-            "kind": { "type": "string", "enum": ["boot", "user_message", "tool_call", "tool_result", "pre_compact", "stop"] },
+            "kind": { "type": "string", "enum": ["boot", "user_message", "tool_call", "tool_result"] },
             "text": { "type": "string", "description": "User prompt, command text, or tool error message." },
             "tool_name": { "type": "string" },
             "command_family": { "type": "string" },
@@ -127,7 +127,7 @@
                             "type": "object",
                             "properties": {
                               "always_boot": { "type": "boolean", "default": false },
-                              "event_kinds": { "type": "array", "items": { "type": "string", "enum": ["boot", "user_message", "tool_call", "tool_result", "pre_compact", "stop"] } },
+                              "event_kinds": { "type": "array", "items": { "type": "string", "enum": ["boot", "user_message", "tool_call", "tool_result"] } },
                               "path_globs": { "type": "array", "items": { "type": "string" } },
                               "tools": { "type": "array", "items": { "type": "string" } },
                               "command_families": { "type": "array", "items": { "type": "string" } },
@@ -168,7 +168,7 @@
                         "type": "object",
                         "properties": {
                           "always_boot": { "type": "boolean", "default": false },
-                          "event_kinds": { "type": "array", "items": { "type": "string", "enum": ["boot", "user_message", "tool_call", "tool_result", "pre_compact", "stop"] } },
+                          "event_kinds": { "type": "array", "items": { "type": "string", "enum": ["boot", "user_message", "tool_call", "tool_result"] } },
                           "path_globs": { "type": "array", "items": { "type": "string" } },
                           "tools": { "type": "array", "items": { "type": "string" } },
                           "command_families": { "type": "array", "items": { "type": "string" } },
@@ -207,15 +207,6 @@
                           "valid_until_ms": { "type": "integer" }
                         }
                       }
-                    }
-                  },
-                  {
-                    "type": "object",
-                    "required": ["op", "duplicate_claim_id", "canonical_claim_id"],
-                    "properties": {
-                      "op": { "const": "fold_duplicate" },
-                      "duplicate_claim_id": { "type": "string" },
-                      "canonical_claim_id": { "type": "string" }
                     }
                   },
                   {
@@ -366,7 +357,7 @@
         "operation": { "type": "string", "description": "Filter recent logs by operation name (e.g. resolve, memory_propose)." },
         "transport": { "type": "string", "enum": ["rest", "mcp"] },
         "project": { "type": "string" },
-        "event_kind": { "type": "string", "enum": ["boot", "user_message", "tool_call", "tool_result", "pre_compact", "stop"] },
+        "event_kind": { "type": "string", "enum": ["boot", "user_message", "tool_call", "tool_result"] },
         "only_errors": { "type": "boolean", "default": false },
         "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Max recent entries (default 30) or top claims in stats (default 20)." }
       }

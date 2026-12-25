@@ -322,10 +322,12 @@ async fn dispatch_event(
                 ..ResolveEvent::default()
             };
             let packed = client.resolve_and_pack(session_id, 0, &ctx, ev).await;
-            if let Some(reason) = packed.actions.into_iter().find_map(|a| match a {
-                ContextAction::BlockTool { reason, .. } => Some(reason),
-                _ => None,
-            }) {
+            if let Some(reason) = packed
+                .actions
+                .into_iter()
+                .map(|ContextAction::BlockTool { reason, .. }| reason)
+                .next()
+            {
                 let msg = format!("Blocked by Shiyi mandatory rule: {reason}");
                 return if host == HostKind::Codex {
                     json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": msg } })

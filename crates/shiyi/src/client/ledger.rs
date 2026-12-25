@@ -152,7 +152,7 @@ impl ClientLedgerState {
         for item in plan.required.iter().chain(plan.suggestions.iter()) {
             self.cached_items
                 .insert(item.claim_id.clone(), item.clone());
-            let allow_re_remind = matches!(event_kind, EventKind::ToolCall | EventKind::PreCompact)
+            let allow_re_remind = event_kind == EventKind::ToolCall
                 || (event_kind == EventKind::ToolResult && item.is_diagnostic)
                 || item.directive_level == DirectiveLevel::MandatoryBlock;
             if delivered_map.get(&item.claim_id) == Some(&item.rev) && !allow_re_remind {

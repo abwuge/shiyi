@@ -20,7 +20,6 @@ const BURST: f64 = 80.0;
 #[derive(Debug, Clone)]
 pub struct CallerIdentity {
     pub caller_id: String,
-    pub is_admin: bool,
 }
 
 pub struct AuthGuard {
@@ -45,7 +44,6 @@ impl AuthGuard {
         if self.api_token_hash.is_none() && self.oauth.is_none() {
             return Ok(CallerIdentity {
                 caller_id: "local-open".into(),
-                is_admin: true,
             });
         }
         let Some(token) = req
@@ -65,7 +63,6 @@ impl AuthGuard {
                 self.check_rate_limit("api-admin")?;
                 return Ok(CallerIdentity {
                     caller_id: "api-admin".into(),
-                    is_admin: true,
                 });
             }
         }
@@ -73,7 +70,6 @@ impl AuthGuard {
             self.check_rate_limit(&client_id)?;
             return Ok(CallerIdentity {
                 caller_id: format!("oauth:{client_id}"),
-                is_admin: false,
             });
         }
         Err(self.unauthorized())
