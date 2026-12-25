@@ -15,7 +15,7 @@ Place `shiyi` on `PATH` (for example `~/.local/bin/`), then create `~/.config/sh
 }
 ```
 
-Alternatively, store `SHIYI_TOKEN` (and optionally `SHIYI_URL`) in `~/.config/shiyi/.env` (or a file pointed to by `SHIYI_ENV_FILE`) when managing secrets with a password or secret manager. For local embedded SQLite mode, set `"db_path"` instead of `"url"`.
+Alternatively, store `SHIYI_TOKEN` (and optionally `SHIYI_URL`) in `~/.config/shiyi/.env` (or a file pointed to by `SHIYI_ENV_FILE`) when managing secrets with a password or secret manager. For local embedded SQLite mode, install the `shiyi-local` build (`scripts/install.sh --client codex --local`) and configure `"db_path"` instead of `"url"`.
 
 ## 2. Enable Hooks
 

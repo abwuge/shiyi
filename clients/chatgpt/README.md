@@ -6,14 +6,14 @@ Shiyi exposes a Streamable HTTP MCP endpoint with embedded OAuth 2.1 (Dynamic Cl
 
 Configure `shiyid` with:
 
-- `SHIYI_PUBLIC_BASE_URL=https://shiyi.hxwu.top`
+- `SHIYI_PUBLIC_BASE_URL=https://shiyi.example.com`
 - `SHIYI_OAUTH_PASSWORD=<deployment-access-key>`
 - `SHIYI_TRUST_PROXY=true` (behind Caddy/TLS termination)
 
 ## Connect in ChatGPT
 
 1. Open **Settings > Apps & Connectors** (or **Plugins**) and add a custom MCP connector.
-2. Enter the MCP URL: `https://shiyi.hxwu.top/mcp`.
+2. Enter the MCP URL: `https://shiyi.example.com/mcp`.
 3. Select **OAuth** authentication. ChatGPT automatically discovers:
    - `/.well-known/oauth-protected-resource`
    - `/.well-known/oauth-authorization-server`

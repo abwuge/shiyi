@@ -91,7 +91,7 @@ Install and configure a hook client (`-Client antigravity` or `-Client codex`) o
 
 ### 1. MCP-Compatible Clients
 
-- **Local stdio MCP bridge (`shiyi mcp`)**: Recommended for local coding agents (Antigravity, Codex, Claude Code, Cursor, etc.). Agent configs invoke `shiyi mcp` with no embedded secrets; `shiyi` reads credentials centrally from `~/.config/shiyi/client.json`, `~/.config/shiyi/.env` (or `SHIYI_ENV_FILE`), or environment variables (`SHIYI_URL`, `SHIYI_TOKEN`, `SHIYI_DB`), supporting both remote `shiyid` and local embedded SQLite mode.
+- **Local stdio MCP bridge (`shiyi mcp`)**: Recommended for local coding agents (Antigravity, Codex, Claude Code, Cursor, etc.). Agent configs invoke `shiyi mcp` with no embedded secrets; `shiyi` reads configuration centrally from `~/.config/shiyi/client.json`, `~/.config/shiyi/.env` (or `SHIYI_ENV_FILE`), or environment variables (`SHIYI_URL`/`SHIYI_TOKEN` for the thin remote `shiyi` build, or `SHIYI_DB` for the standalone `shiyi-local` build).
 - **Streamable HTTP MCP (`/mcp`)**: Any remote or hosted client can connect directly to `/mcp` using either Bearer authentication (`Authorization: Bearer <api-token>`) or **OAuth 2.1** (embedded Dynamic Client Registration, PKCE S256, and persistent rotating refresh tokens for clients such as ChatGPT Apps and Connectors, see [clients/chatgpt/README.md](clients/chatgpt/README.md)).
 - Exposes `memory_resolve`, `memory_search`, `memory_get`, `memory_propose`, `memory_explain`, `memory_undo_batch`, `memory_lifecycle`, `memory_maintain`, `memory_audit`, and `memory_invocations`.
 
