@@ -5,7 +5,7 @@ use crate::Result;
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS claims (
     id TEXT PRIMARY KEY, namespace TEXT NOT NULL, key TEXT NOT NULL, scope_json TEXT NOT NULL,
-    scope_project TEXT, scope_workspace TEXT, scope_agent TEXT,
+    scope_project TEXT,
     kind TEXT NOT NULL, status TEXT NOT NULL, source_kind TEXT NOT NULL, directive_level TEXT NOT NULL,
     title TEXT NOT NULL, cue TEXT NOT NULL, body TEXT NOT NULL, conditions_json TEXT NOT NULL,
     always_boot INTEGER NOT NULL DEFAULT 0, content_hash TEXT NOT NULL,

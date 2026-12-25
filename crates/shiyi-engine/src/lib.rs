@@ -14,7 +14,6 @@ use thiserror::Error;
 
 pub use shiyi_proto::*;
 pub use store::MemoryEngine;
-pub use text::{cosine_i8, cosine_i8_pair, glob_match, quantize_i8};
 
 pub const DEFAULT_L0_TOKEN_BUDGET: usize = 600;
 pub const MAX_L0_TOKEN_BUDGET: usize = 1200;

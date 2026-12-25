@@ -63,6 +63,10 @@ impl MemoryEngine {
         self
     }
 
+    pub fn embedder_model(&self) -> Option<&str> {
+        self.embedder.as_deref().map(Embedder::model_id)
+    }
+
     pub fn with_reader<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         f(&self.conn.lock().unwrap_or_else(|e| e.into_inner()))
     }
@@ -100,13 +104,8 @@ impl MemoryEngine {
         })
     }
 
-    pub fn explain(
-        &self,
-        query: &str,
-        ctx: &ResolveContext,
-        event_hint: Option<&ResolveEvent>,
-    ) -> Result<CoreExplainReport> {
-        self.with_reader(|conn| explain_query(conn, query, ctx, event_hint))
+    pub fn explain(&self, query: &str, ctx: &ResolveContext) -> Result<CoreExplainReport> {
+        self.with_reader(|conn| explain_query(conn, query, ctx))
     }
 
     pub fn search(
@@ -777,15 +776,14 @@ fn upsert_claim_row(tx: &Connection, c: &Claim) -> Result<()> {
     };
     tx.execute(
         "INSERT INTO claims(
-            id, namespace, key, scope_json, scope_project, scope_workspace, scope_agent,
+            id, namespace, key, scope_json, scope_project,
             kind, status, source_kind, directive_level, title, cue, body, conditions_json,
             always_boot, content_hash, priority, valid_until_ms, rev,
             created_at_ms, updated_at_ms, created_by, updated_by, fts_text
         ) VALUES (
-            ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25
+            ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23
         ) ON CONFLICT(id) DO UPDATE SET
             scope_json=excluded.scope_json, scope_project=excluded.scope_project,
-            scope_workspace=excluded.scope_workspace, scope_agent=excluded.scope_agent,
             status=excluded.status, directive_level=excluded.directive_level,
             title=excluded.title, cue=excluded.cue, body=excluded.body,
             conditions_json=excluded.conditions_json, always_boot=excluded.always_boot,
@@ -799,8 +797,6 @@ fn upsert_claim_row(tx: &Connection, c: &Claim) -> Result<()> {
             &c.key,
             &scope_json,
             c.scope.project.as_deref(),
-            c.scope.workspace.as_deref(),
-            c.scope.agent.as_deref(),
             c.kind.as_str(),
             c.status.as_str(),
             c.source_kind.as_str(),

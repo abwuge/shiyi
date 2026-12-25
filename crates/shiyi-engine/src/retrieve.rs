@@ -23,10 +23,8 @@ pub(crate) fn scope_is_wider_than(next: &Scope, other: &Scope) -> bool {
         || scope_fields(next)
             .into_iter()
             .zip(scope_fields(other))
-            .any(|(n, p)| match (n, p) {
-                (None, Some(_)) => true,
-                (Some(a), Some(b)) => a != b,
-                _ => false,
+            .any(|(n, p)| {
+                matches!((n, p), (None, Some(_))) || matches!((n, p), (Some(a), Some(b)) if a != b)
             })
 }
 
@@ -38,43 +36,24 @@ fn scope_matches_request(claim: &Scope, req: &Scope) -> bool {
             .all(|(c, r)| c.as_ref().is_none_or(|v| r.as_deref() == Some(v.as_str())))
 }
 
-fn parse_claim_kind(s: &str) -> ClaimKind {
-    match s {
-        "rule" => ClaimKind::Rule,
-        "preference" => ClaimKind::Preference,
-        "troubleshooting" => ClaimKind::Troubleshooting,
-        "decision" => ClaimKind::Decision,
-        "episode" => ClaimKind::Episode,
-        _ => ClaimKind::Fact,
-    }
+macro_rules! parse_enum {
+    ($fn:ident, $ty:ident, $def:ident, $( $s:literal => $var:ident ),+ $(,)?) => {
+        fn $fn(s: &str) -> $ty { match s { $( $s => $ty::$var, )+ _ => $ty::$def } }
+    };
 }
-
-fn parse_claim_status(s: &str) -> ClaimStatus {
-    match s {
-        "active" => ClaimStatus::Active,
-        "superseded" => ClaimStatus::Superseded,
-        "conflicted" => ClaimStatus::Conflicted,
-        "revoked" => ClaimStatus::Revoked,
-        "purged" => ClaimStatus::Purged,
-        _ => ClaimStatus::Archived,
-    }
-}
-
-fn parse_source_kind(s: &str) -> SourceKind {
-    match s {
-        "untrusted_repo" => SourceKind::UntrustedRepo,
-        "authorized_maintainer" => SourceKind::AuthorizedMaintainer,
-        "user_explicit" => SourceKind::UserExplicit,
-        _ => SourceKind::AutonomousExtract,
-    }
-}
-
-fn parse_directive_level(s: &str) -> DirectiveLevel {
-    match s {
-        "mandatory_block" => DirectiveLevel::MandatoryBlock,
-        _ => DirectiveLevel::Normal,
-    }
-}
+parse_enum!(parse_claim_kind, ClaimKind, Fact,
+    "rule" => Rule, "preference" => Preference, "troubleshooting" => Troubleshooting,
+    "decision" => Decision, "episode" => Episode,
+);
+parse_enum!(parse_claim_status, ClaimStatus, Archived,
+    "active" => Active, "superseded" => Superseded, "conflicted" => Conflicted,
+    "revoked" => Revoked, "purged" => Purged,
+);
+parse_enum!(parse_source_kind, SourceKind, AutonomousExtract,
+    "untrusted_repo" => UntrustedRepo, "authorized_maintainer" => AuthorizedMaintainer,
+    "user_explicit" => UserExplicit,
+);
+parse_enum!(parse_directive_level, DirectiveLevel, Normal, "mandatory_block" => MandatoryBlock);
 
 pub const CLAIM_SELECT_COLS: &str = "id, key, scope_json, kind, status, source_kind, \
     directive_level, title, cue, body, conditions_json, priority, \
@@ -585,15 +564,13 @@ pub fn explain_query(
     conn: &Connection,
     query: &str,
     ctx: &ResolveContext,
-    event_hint: Option<&ResolveEvent>,
 ) -> Result<CoreExplainReport> {
     let (now, ns) = (now_ms(), &ctx.scope.namespace);
     let change_seq = current_change_seq(conn, ns)?;
-    let fallback = ResolveEvent {
+    let ev = ResolveEvent {
         text: Some(query.into()),
         ..ResolveEvent::default()
     };
-    let ev = event_hint.unwrap_or(&fallback);
     let (mut claims, mut seen) = (Vec::new(), BTreeSet::new());
     if let Some(fts) = build_fts_query(query, 12) {
         let sql = format!(
@@ -618,11 +595,8 @@ pub fn explain_query(
     }
     let mut entries = Vec::with_capacity(claims.len());
     for claim in claims {
-        if claim.scope.project.is_some() && claim.scope.project != ctx.scope.project {
-            continue;
-        }
         let (would_select, matched_reasons, missed_reasons) =
-            evaluate_claim_match(&claim, ctx, ev, now);
+            evaluate_claim_match(&claim, ctx, &ev, now);
         let relations = load_claim_relations(conn, &claim.id)?;
         entries.push(CoreExplainEntry {
             claim,

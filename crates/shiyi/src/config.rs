@@ -154,24 +154,13 @@ pub fn resolve_client_config_with<F: Fn(&str) -> Option<String>>(
             .filter(|p| !p.as_os_str().is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| base_dir.clone());
-        let embedding = match (
+        let embedding = EmbeddingConfig::from_parts(
             get("SHIYI_EMBEDDING_URL", "embedding_url"),
             get("SHIYI_EMBEDDING_API_KEY", "embedding_api_key"),
             get("SHIYI_EMBEDDING_MODEL", "embedding_model"),
-        ) {
-            (Some(url), Some(api_key), Some(model)) => Some(EmbeddingConfig {
-                url,
-                api_key,
-                model,
-                dimensions: get_u64("SHIYI_EMBEDDING_DIMENSIONS", "embedding_dimensions")
-                    .map(|d| d as usize)
-                    .filter(|&d| d > 0),
-                timeout_ms: get_u64("SHIYI_EMBEDDING_TIMEOUT_MS", "embedding_timeout_ms")
-                    .unwrap_or(800)
-                    .max(100),
-            }),
-            _ => None,
-        };
+            get_u64("SHIYI_EMBEDDING_DIMENSIONS", "embedding_dimensions").map(|d| d as usize),
+            get_u64("SHIYI_EMBEDDING_TIMEOUT_MS", "embedding_timeout_ms"),
+        );
         ResolvedClientConfig {
             db_path,
             data_dir,

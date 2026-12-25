@@ -281,7 +281,7 @@ fn dispatch_tool(
                 ctx.scope.project.clone(),
                 Some(q.into()),
             );
-            let report = engine.explain(q, &ctx, None).map_err(app_err(500))?;
+            let report = engine.explain(q, &ctx).map_err(app_err(500))?;
             rec.result_count = report.entries.len();
             rec.returned_keys = report
                 .entries

@@ -16,8 +16,7 @@ use serde_json::{Value, json};
 use shiyi_engine::{
     MemoryEngine, VERSION, VERSION_HEADER,
     embed::EmbeddingConfig,
-    mcp::handle_mcp_request,
-    runtime::{open_runtime, spawn_backfill},
+    runtime::{dispatch_mcp, open_runtime},
     telemetry::InvocationLogger,
 };
 
@@ -107,20 +106,13 @@ async fn serve(a: ServeArgs) {
         std::process::exit(2);
     }
     std::fs::create_dir_all(&a.data_dir).expect("create data_dir");
-    let embedding = match (
-        non_empty(a.embedding_url),
-        non_empty(a.embedding_api_key),
-        non_empty(a.embedding_model),
-    ) {
-        (Some(url), Some(api_key), Some(model)) => Some(EmbeddingConfig {
-            url,
-            api_key,
-            model,
-            dimensions: a.embedding_dimensions.filter(|&d| d > 0),
-            timeout_ms: a.embedding_timeout_ms.max(100),
-        }),
-        _ => None,
-    };
+    let embedding = EmbeddingConfig::from_parts(
+        a.embedding_url,
+        a.embedding_api_key,
+        a.embedding_model,
+        a.embedding_dimensions,
+        Some(a.embedding_timeout_ms),
+    );
     let rt = open_runtime(
         &a.data_dir.join("shiyi.db"),
         &a.data_dir,
@@ -209,34 +201,18 @@ async fn mcp_post(
     Extension(c): Extension<CallerIdentity>,
     Json(body): Json<Value>,
 ) -> Response {
-    if s.embedding_model.is_some()
-        && body
-            .get("params")
-            .and_then(|p| p.get("name"))
-            .and_then(Value::as_str)
-            == Some("memory_maintain")
-    {
-        spawn_backfill(s.engine.clone(), None, "");
-    }
-    let (eng, inv, oauth, cid) = (
+    match dispatch_mcp(
         s.engine.clone(),
         s.invocations.clone(),
-        s.oauth_enabled,
         c.caller_id,
-    );
-    match tokio::task::spawn_blocking(move || {
-        handle_mcp_request(
-            &eng,
-            inv.as_deref(),
-            &cid,
-            oauth.then_some(OAUTH_SCOPE),
-            body,
-        )
-    })
+        s.oauth_enabled.then_some(OAUTH_SCOPE),
+        "",
+        body,
+    )
     .await
     {
         Ok(Some(v)) => Json(v).into_response(),
         Ok(None) => StatusCode::ACCEPTED.into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     }
 }

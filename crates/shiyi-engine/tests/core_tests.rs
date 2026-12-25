@@ -317,7 +317,6 @@ fn bilingual_fts_explain_and_secret_redaction() {
                 },
                 ..ResolveContext::default()
             },
-            None,
         )
         .unwrap();
     assert_eq!(report.entries.len(), 1);
@@ -334,7 +333,6 @@ fn bilingual_fts_explain_and_secret_redaction() {
                 },
                 ..ResolveContext::default()
             },
-            None,
         )
         .unwrap();
     assert!(other_report.entries.is_empty());

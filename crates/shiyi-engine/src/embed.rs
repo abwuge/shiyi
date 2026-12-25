@@ -25,6 +25,23 @@ pub struct EmbeddingConfig {
 }
 
 impl EmbeddingConfig {
+    pub fn from_parts(
+        url: Option<String>,
+        api_key: Option<String>,
+        model: Option<String>,
+        dimensions: Option<usize>,
+        timeout_ms: Option<u64>,
+    ) -> Option<Self> {
+        let trim = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        Some(Self {
+            url: trim(url)?,
+            api_key: trim(api_key)?,
+            model: trim(model)?,
+            dimensions: dimensions.filter(|&d| d > 0),
+            timeout_ms: timeout_ms.unwrap_or(800).max(100),
+        })
+    }
+
     pub fn model_key(&self) -> String {
         self.dimensions
             .map_or_else(|| self.model.clone(), |d| format!("{}@{d}", self.model))

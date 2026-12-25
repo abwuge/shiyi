@@ -19,8 +19,8 @@ use serde_json::{Value, json};
 #[cfg(feature = "local")]
 use shiyi_engine::{
     MemoryEngine,
-    mcp::{handle_mcp_request, log_resolve_invocation},
-    runtime::{open_runtime, spawn_backfill},
+    mcp::log_resolve_invocation,
+    runtime::{dispatch_mcp, open_runtime},
     telemetry::InvocationLogger,
 };
 use shiyi_proto::{
@@ -139,8 +139,6 @@ pub struct Backend {
     engine: Arc<MemoryEngine>,
     #[cfg(feature = "local")]
     invocations: Option<Arc<InvocationLogger>>,
-    #[cfg(feature = "local")]
-    has_embed: bool,
     ledger_path: PathBuf,
     ledger: Mutex<ClientLedgerState>,
 }
@@ -182,7 +180,6 @@ impl Backend {
             Ok(Self {
                 engine: rt.engine,
                 invocations: rt.invocations,
-                has_embed: rt.embedding_model.is_some(),
                 ledger_path,
                 ledger,
             })
@@ -356,17 +353,16 @@ impl Backend {
         #[cfg(feature = "local")]
         {
             let _ = reload;
-            if self.has_embed
-                && body.pointer("/params/name").and_then(Value::as_str) == Some("memory_maintain")
-            {
-                spawn_backfill(self.engine.clone(), None, "shiyi local: ");
-            }
-            let (eng, inv) = (self.engine.clone(), self.invocations.clone());
-            tokio::task::spawn_blocking(move || {
-                handle_mcp_request(&eng, inv.as_deref(), "local-stdio", None, body)
-            })
+            dispatch_mcp(
+                self.engine.clone(),
+                self.invocations.clone(),
+                "local-stdio".into(),
+                None,
+                "shiyi local: ",
+                body,
+            )
             .await
-            .unwrap_or_else(|e| Some(rpc_error(None, -32000, e.to_string())))
+            .unwrap_or_else(|e| Some(rpc_error(None, -32000, e)))
         }
     }
 
