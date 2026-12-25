@@ -26,6 +26,22 @@ function Write-Utf8File {
     [System.IO.File]::WriteAllText($Path, $Content, $Utf8NoBom)
 }
 
+function Write-Utf8FileIfChanged {
+    param([string]$Path, [string]$Content)
+    if (Test-Path $Path) {
+        try {
+            $existing = [System.IO.File]::ReadAllText($Path, $Utf8NoBom)
+            if ($existing -ceq $Content) {
+                return $false
+            }
+        } catch {
+            # Overwrite unreadable file
+        }
+    }
+    Write-Utf8File -Path $Path -Content $Content
+    return $true
+}
+
 function Resolve-ShiyiVersion {
     if ($Version) {
         return $Version
@@ -78,17 +94,45 @@ function Compare-SemVer {
     return 0
 }
 
-function Detect-InstalledVersion {
-    $shiyiExe = Join-Path $BinDir 'shiyi.exe'
-    if (Test-Path $shiyiExe) {
+function Test-VersionUpToDate {
+    param([string]$InstalledVer, [string]$TargetTagVer, [bool]$ExplicitVersion)
+    if (-not $InstalledVer) { return $false }
+    if ($InstalledVer -eq $TargetTagVer) { return $true }
+    if (-not $ExplicitVersion -and (Compare-SemVer $TargetTagVer $InstalledVer) -lt 0) {
+        return $true
+    }
+    return $false
+}
+
+function Detect-BinaryVersion {
+    param([string]$ExePath)
+    if (Test-Path $ExePath) {
         try {
-            $out = (& $shiyiExe --version 2>$null | Select-Object -First 1)
+            $out = (& $ExePath --version 2>$null | Select-Object -First 1)
             if ($out -and ($out -match '^\S+\s+v?(\S+)')) {
                 $v = $Matches[1]
                 if ($v -and $v -ne '0.0.0-dev') { return $v }
             }
         } catch {}
     }
+    return ''
+}
+
+function Detect-BinaryMode {
+    param([string]$ExePath)
+    if (Test-Path $ExePath) {
+        try {
+            $out = (& $ExePath --version 2>$null | Select-Object -First 1)
+            if ($out -match '\(local\)') { return 'local' }
+            if ($out -match '\(remote\)') { return 'remote' }
+        } catch {}
+    }
+    return ''
+}
+
+function Detect-InstalledVersion {
+    $v = Detect-BinaryVersion -ExePath (Join-Path $BinDir 'shiyi.exe')
+    if ($v) { return $v }
     $verFile = Join-Path $ConfigDir 'installed-version'
     if (Test-Path $verFile) {
         $v = (Get-Content -Path $verFile -Raw).Trim() -replace '^v', ''
@@ -99,9 +143,153 @@ function Detect-InstalledVersion {
 
 function Record-InstalledVersion {
     param([string]$Ver)
-    $clean = Normalize-Version $Ver
+    $clean = ($Ver -replace '^v', '').Trim()
     if ($clean) {
         Write-Utf8File -Path (Join-Path $ConfigDir 'installed-version') -Content ($clean + "`n")
+    }
+}
+
+function Test-AntigravityInstalled {
+    $pluginDir = Join-Path $HOME '.gemini\config\plugins\shiyi'
+    return (
+        (Test-Path (Join-Path $pluginDir 'plugin.json')) -or
+        (Test-Path (Join-Path $pluginDir 'hooks.json')) -or
+        (Test-Path (Join-Path $pluginDir 'mcp_config.json')) -or
+        (Test-Path (Join-Path $pluginDir 'skills\shiyi-memory-organize\SKILL.md'))
+    )
+}
+
+function Test-CodexInstalled {
+    $codexDir = Join-Path $HOME '.codex'
+    $hooksPath = Join-Path $codexDir 'hooks.json'
+    if ((Test-Path $hooksPath) -and (Select-String -Path $hooksPath -Pattern 'shiyi hook' -Quiet)) {
+        return $true
+    }
+    if (Test-Path (Join-Path $codexDir 'skills\shiyi-memory-organize\SKILL.md')) {
+        return $true
+    }
+    $cfgToml = Join-Path $codexDir 'config.toml'
+    if ((Test-Path $cfgToml) -and (Select-String -Path $cfgToml -Pattern '^\[mcp_servers\.shiyi\]' -Quiet)) {
+        return $true
+    }
+    return $false
+}
+
+function Configure-Antigravity {
+    param([string]$ShiyiBin, [switch]$AutoUpdate)
+    $pluginDir = Join-Path $HOME '.gemini\config\plugins\shiyi'
+    $changed = $false
+
+    $pluginJson = ([ordered]@{
+        name   = 'shiyi'
+        author = [ordered]@{ name = 'Hanxun Wu' }
+    } | ConvertTo-Json -Depth 4) + "`n"
+    if (Write-Utf8FileIfChanged -Path (Join-Path $pluginDir 'plugin.json') -Content $pluginJson) { $changed = $true }
+
+    $hooksJson = ([ordered]@{
+        'shiyi-memory' = [ordered]@{
+            SessionStart  = @([ordered]@{ type = 'command'; command = "`"$ShiyiBin`" hook SessionStart"; timeout = 5 })
+            PreInvocation = @([ordered]@{ type = 'command'; command = "`"$ShiyiBin`" hook PreInvocation"; timeout = 5 })
+            PreToolUse    = @([ordered]@{ matcher = '*'; hooks = @([ordered]@{ type = 'command'; command = "`"$ShiyiBin`" hook PreToolUse"; timeout = 5 }) })
+            PostToolUse   = @([ordered]@{ matcher = '*'; hooks = @([ordered]@{ type = 'command'; command = "`"$ShiyiBin`" hook PostToolUse"; timeout = 5 }) })
+        }
+    } | ConvertTo-Json -Depth 8) + "`n"
+    if (Write-Utf8FileIfChanged -Path (Join-Path $pluginDir 'hooks.json') -Content $hooksJson) { $changed = $true }
+
+    $skillText = ((& $ShiyiBin skill) -join "`n") + "`n"
+    if (Write-Utf8FileIfChanged -Path (Join-Path $pluginDir 'skills\shiyi-memory-organize\SKILL.md') -Content $skillText) { $changed = $true }
+
+    $serverCfg = [ordered]@{
+        command = $ShiyiBin
+        args    = @('mcp')
+    }
+    $mcpJson = ([ordered]@{ mcpServers = [ordered]@{ shiyi = $serverCfg } } | ConvertTo-Json -Depth 6) + "`n"
+    if (Write-Utf8FileIfChanged -Path (Join-Path $pluginDir 'mcp_config.json') -Content $mcpJson) { $changed = $true }
+
+    if ($changed) {
+        if ($AutoUpdate) {
+            Write-Host "Updated Antigravity plugin in $pluginDir"
+        } else {
+            Write-Host "Configured Antigravity plugin in $pluginDir"
+        }
+    } else {
+        Write-Host "Antigravity plugin in $pluginDir is already up to date."
+    }
+}
+
+function Configure-Codex {
+    param([string]$ShiyiBin, [switch]$AutoUpdate)
+    $codexDir = Join-Path $HOME '.codex'
+    New-Item -ItemType Directory -Path $codexDir -Force | Out-Null
+    $hooksPath = Join-Path $codexDir 'hooks.json'
+    $changed = $false
+
+    if ((Test-Path $hooksPath) -and -not $Force -and -not (Select-String -Path $hooksPath -Pattern 'shiyi hook' -Quiet)) {
+        if (-not $AutoUpdate) {
+            Write-Warning "Skipped $hooksPath because it already exists without Shiyi hooks (pass -Force to overwrite)."
+        }
+    } else {
+        $codexHooks = ([ordered]@{
+            description = 'Shiyi proactive memory hooks for OpenAI Codex'
+            hooks       = [ordered]@{
+                SessionStart     = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$ShiyiBin`" hook --host codex SessionStart"; timeout = 5 }) })
+                UserPromptSubmit = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$ShiyiBin`" hook --host codex UserPromptSubmit"; timeout = 5 }) })
+                PreToolUse       = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$ShiyiBin`" hook --host codex PreToolUse"; timeout = 5; includeWorkspaceRoots = $true }) })
+                PostToolUse      = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$ShiyiBin`" hook --host codex PostToolUse"; timeout = 5; includeWorkspaceRoots = $true }) })
+            }
+        } | ConvertTo-Json -Depth 8) + "`n"
+        if (Write-Utf8FileIfChanged -Path $hooksPath -Content $codexHooks) {
+            $changed = $true
+            if (-not $AutoUpdate) {
+                Write-Host "Configured Codex hooks in $hooksPath"
+            }
+        }
+    }
+
+    $skillDir = Join-Path $codexDir 'skills\shiyi-memory-organize'
+    $skillText = ((& $ShiyiBin skill) -join "`n") + "`n"
+    if (Write-Utf8FileIfChanged -Path (Join-Path $skillDir 'SKILL.md') -Content $skillText) {
+        $changed = $true
+        if (-not $AutoUpdate) {
+            Write-Host "Installed Codex memory-organize skill in $skillDir"
+        }
+    }
+
+    $cfgToml = Join-Path $codexDir 'config.toml'
+    if ((Test-Path $cfgToml) -and (Select-String -Path $cfgToml -Pattern '^\[mcp_servers\.shiyi\]' -Quiet)) {
+        if (-not $AutoUpdate) {
+            Write-Host "Codex MCP entry [mcp_servers.shiyi] already exists in $cfgToml; left unchanged."
+        }
+    } else {
+        $shiyiBinEsc = $ShiyiBin.Replace('\', '\\').Replace('"', '\"')
+        $block = "`n[mcp_servers.shiyi]`ncommand = `"$shiyiBinEsc`"`nargs = [`"mcp`"]`n"
+        $existing = if (Test-Path $cfgToml) { [System.IO.File]::ReadAllText($cfgToml, $Utf8NoBom) } else { '' }
+        Write-Utf8File -Path $cfgToml -Content ($existing + $block)
+        $changed = $true
+        if (-not $AutoUpdate) {
+            Write-Host "Added [mcp_servers.shiyi] (stdio bridge via shiyi mcp) to $cfgToml"
+        }
+    }
+
+    if ($AutoUpdate) {
+        if ($changed) {
+            Write-Host "Updated Codex integration in $codexDir"
+        } else {
+            Write-Host "Codex integration in $codexDir is already up to date."
+        }
+    } elseif (-not $changed) {
+        Write-Host "Codex integration in $codexDir is already up to date."
+    }
+}
+
+function Update-InstalledClients {
+    param([string]$ShiyiBin)
+    if (-not (Test-Path $ShiyiBin)) { return }
+    if ($Client -ne 'antigravity' -and (Test-AntigravityInstalled)) {
+        Configure-Antigravity -ShiyiBin $ShiyiBin -AutoUpdate
+    }
+    if ($Client -ne 'codex' -and (Test-CodexInstalled)) {
+        Configure-Codex -ShiyiBin $ShiyiBin -AutoUpdate
     }
 }
 
@@ -223,7 +411,13 @@ function Ensure-UserPath {
     }
 }
 
-if ($Local -and $PSBoundParameters.ContainsKey('Url')) {
+$localExplicit = [bool]$Local
+$urlSet = $PSBoundParameters.ContainsKey('Url')
+$tokenSet = $PSBoundParameters.ContainsKey('Token')
+$namespaceSet = $PSBoundParameters.ContainsKey('Namespace') -or [bool]$env:SHIYI_NAMESPACE
+$explicitVersion = [bool]$Version
+
+if ($Local -and $urlSet) {
     throw 'Use either -Local or -Url, not both.'
 }
 if ($Local) {
@@ -244,22 +438,21 @@ if (-not $Local -and -not $Url) {
         } catch {}
     }
     if (-not $Local) {
-        $existingExe = Join-Path $BinDir 'shiyi.exe'
-        if (Test-Path $existingExe) {
-            try {
-                $verOut = (& $existingExe --version 2>$null | Select-Object -First 1)
-                if ($verOut -match '\(local\)') { $Local = $true }
-            } catch {}
+        if ((Detect-BinaryMode -ExePath (Join-Path $BinDir 'shiyi.exe')) -eq 'local') {
+            $Local = $true
         }
     }
 }
 
 $target = 'x86_64-pc-windows-msvc'
 $tag = Resolve-ShiyiVersion
+$tagVer = ($tag -replace '^v', '').Trim()
 $targetVer = Normalize-Version $tag
 $installedVer = Detect-InstalledVersion
 $archiveName = if ($Local) { "shiyi-local-$target.zip" } else { "shiyi-$target.zip" }
 $baseUrl = "https://github.com/$Repo/releases/download/$tag"
+$shiyiBin = Join-Path $BinDir 'shiyi.exe'
+$clientBinUpdated = $false
 
 $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("shiyi-install-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
@@ -275,179 +468,136 @@ try {
         }
     }
 
-    Write-Host "Downloading Shiyi $tag ($target)..."
-    $archivePath = Join-Path $tmpDir $archiveName
-    $sumsPath = Join-Path $tmpDir 'SHA256SUMS.txt'
-    Invoke-WebRequest -Uri "$baseUrl/$archiveName" -OutFile $archivePath
-    Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS.txt" -OutFile $sumsPath
-    Verify-Checksum -ArchiveName $archiveName -ArchivePath $archivePath -SumsPath $sumsPath
+    $wantMode = if ($Local) { 'local' } else { 'remote' }
+    $curBinVer = Detect-BinaryVersion -ExePath $shiyiBin
+    $curBinMode = Detect-BinaryMode -ExePath $shiyiBin
 
-    $extractDir = Join-Path $tmpDir 'extract'
-    Expand-Archive -Path $archivePath -DestinationPath $extractDir -Force
-
-    New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
-    $src = Join-Path $extractDir 'shiyi.exe'
-    if (-not (Test-Path $src)) {
-        throw "Expected binary 'shiyi.exe' missing from archive"
-    }
-    Copy-Item -Path $src -Destination (Join-Path $BinDir 'shiyi.exe') -Force
-    if ($Local) {
-        Write-Host "Installed standalone local shiyi.exe to $BinDir"
+    if (-not $Force -and ($curBinMode -eq $wantMode) -and (Test-VersionUpToDate -InstalledVer $curBinVer -TargetTagVer $tagVer -ExplicitVersion $explicitVersion)) {
+        Write-Host "shiyi.exe is already up to date ($curBinVer, $curBinMode); skipping download."
     } else {
-        Write-Host "Installed remote client shiyi.exe to $BinDir"
+        Write-Host "Downloading Shiyi $tag ($target)..."
+        $archivePath = Join-Path $tmpDir $archiveName
+        $sumsPath = Join-Path $tmpDir 'SHA256SUMS.txt'
+        Invoke-WebRequest -Uri "$baseUrl/$archiveName" -OutFile $archivePath
+        Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS.txt" -OutFile $sumsPath
+        Verify-Checksum -ArchiveName $archiveName -ArchivePath $archivePath -SumsPath $sumsPath
+
+        $extractDir = Join-Path $tmpDir 'extract'
+        Expand-Archive -Path $archivePath -DestinationPath $extractDir -Force
+
+        New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
+        $src = Join-Path $extractDir 'shiyi.exe'
+        if (-not (Test-Path $src)) {
+            throw "Expected binary 'shiyi.exe' missing from archive"
+        }
+        Copy-Item -Path $src -Destination $shiyiBin -Force
+        if ($Local) {
+            Write-Host "Installed standalone local shiyi.exe to $BinDir"
+        } else {
+            Write-Host "Installed remote client shiyi.exe to $BinDir"
+        }
+        $clientBinUpdated = $true
+        Ensure-UserPath -Dir $BinDir
     }
-    Ensure-UserPath -Dir $BinDir
 
     if ($manifestPath -and $installedVer -and (Compare-SemVer $installedVer $targetVer) -lt 0) {
         Invoke-Migrations -ManifestPath $manifestPath -Tag $tag -FromVer $installedVer -ToVer $targetVer -TmpDir $tmpDir
     }
 
-    $cfgPath = Join-Path $ConfigDir 'client.json'
-    $cfgExists = Test-Path $cfgPath
-    $savedUrl = ''
-    $savedToken = ''
-    $savedNamespace = ''
-    $savedTimeoutMs = $null
-    if ($cfgExists) {
-        try {
-            $savedCfg = Get-Content -Path $cfgPath -Raw | ConvertFrom-Json
-            if ($savedCfg.url) { $savedUrl = [string]$savedCfg.url }
-            if ($savedCfg.token) { $savedToken = [string]$savedCfg.token }
-            if ($savedCfg.namespace) { $savedNamespace = [string]$savedCfg.namespace }
-            if ($null -ne $savedCfg.resolve_timeout_ms) { $savedTimeoutMs = $savedCfg.resolve_timeout_ms }
-        } catch {
-            # Ignore malformed existing client.json
-        }
-    }
-
-    $reusedUrl = $false
-    $reusedToken = $false
-    if (-not $Local) {
-        if (-not $Url -and $savedUrl) {
-            $Url = $savedUrl
-            $reusedUrl = $true
-        }
-        $urlNorm = $Url.TrimEnd('/')
-        $savedUrlNorm = $savedUrl.TrimEnd('/')
-        if (-not $Token -and $savedToken -and $urlNorm) {
-            if ($urlNorm -eq $savedUrlNorm) {
-                $Token = $savedToken
-                $reusedToken = $true
-            } elseif ($savedUrlNorm) {
-                Write-Host "Note: Saved token in $cfgPath belongs to $savedUrlNorm; pass -Token for $urlNorm if required."
+    if ($clientBinUpdated -or $Client -or $urlSet -or $tokenSet -or $namespaceSet -or $localExplicit -or $Url -or $Token) {
+        $cfgPath = Join-Path $ConfigDir 'client.json'
+        $cfgExists = Test-Path $cfgPath
+        $savedUrl = ''
+        $savedToken = ''
+        $savedNamespace = ''
+        $savedDb = ''
+        $savedTimeoutMs = $null
+        if ($cfgExists) {
+            try {
+                $savedCfg = Get-Content -Path $cfgPath -Raw | ConvertFrom-Json
+                if ($savedCfg.url) { $savedUrl = [string]$savedCfg.url }
+                if ($savedCfg.token) { $savedToken = [string]$savedCfg.token }
+                if ($savedCfg.namespace) { $savedNamespace = [string]$savedCfg.namespace }
+                if ($savedCfg.db_path) { $savedDb = [string]$savedCfg.db_path }
+                if ($null -ne $savedCfg.resolve_timeout_ms) { $savedTimeoutMs = $savedCfg.resolve_timeout_ms }
+            } catch {
+                # Ignore malformed existing client.json
             }
         }
-        if (-not $PSBoundParameters.ContainsKey('Namespace') -and -not $env:SHIYI_NAMESPACE -and $savedNamespace) {
+
+        if (-not $namespaceSet -and $savedNamespace) {
             $Namespace = $savedNamespace
         }
-        if ($reusedToken) {
-            Write-Host "Reusing saved token for $urlNorm from $cfgPath"
-        } elseif ($reusedUrl) {
-            Write-Host "Reusing saved server URL $urlNorm from $cfgPath"
-        }
-    }
 
-    if ($Url) {
-        $cleanUrl = $Url.TrimEnd('/')
-        $savedCleanUrl = $savedUrl.TrimEnd('/')
+        $reusedUrl = $false
+        $reusedToken = $false
+        if (-not $Local) {
+            if (-not $Url -and $savedUrl) {
+                $Url = $savedUrl
+                $reusedUrl = $true
+            }
+            $urlNorm = $Url.TrimEnd('/')
+            $savedUrlNorm = $savedUrl.TrimEnd('/')
+            if (-not $Token -and $savedToken -and $urlNorm) {
+                if ($urlNorm -eq $savedUrlNorm) {
+                    $Token = $savedToken
+                    $reusedToken = $true
+                } elseif ($savedUrlNorm) {
+                    Write-Host "Note: Saved token in $cfgPath belongs to $savedUrlNorm; pass -Token for $urlNorm if required."
+                }
+            }
+            if ($reusedToken) {
+                Write-Host "Reusing saved token for $urlNorm from $cfgPath"
+            } elseif ($reusedUrl) {
+                Write-Host "Reusing saved server URL $urlNorm from $cfgPath"
+            }
+        }
+
         $effectiveSavedNs = if ($savedNamespace) { $savedNamespace } else { 'default' }
-        if (-not $cfgExists -or ($cleanUrl -ne $savedCleanUrl) -or ($Token -ne $savedToken) -or ($Namespace -ne $effectiveSavedNs)) {
-            $cfg = [ordered]@{ url = $cleanUrl }
-            if ($Token) {
-                $cfg['token'] = $Token
+        if ($Url) {
+            $cleanUrl = $Url.TrimEnd('/')
+            $savedCleanUrl = $savedUrl.TrimEnd('/')
+            if (-not $cfgExists -or ($cleanUrl -ne $savedCleanUrl) -or ($Token -ne $savedToken) -or ($Namespace -ne $effectiveSavedNs)) {
+                $cfg = [ordered]@{ url = $cleanUrl }
+                if ($Token) {
+                    $cfg['token'] = $Token
+                }
+                $cfg['namespace'] = $Namespace
+                if ($null -ne $savedTimeoutMs) {
+                    $cfg['resolve_timeout_ms'] = $savedTimeoutMs
+                }
+                Write-Utf8File -Path $cfgPath -Content (($cfg | ConvertTo-Json -Depth 4) + "`n")
+                Write-Host "Wrote remote client config to $cfgPath"
             }
-            $cfg['namespace'] = $Namespace
-            if ($null -ne $savedTimeoutMs) {
-                $cfg['resolve_timeout_ms'] = $savedTimeoutMs
+        } elseif ($Local) {
+            if (-not $cfgExists -or $savedUrl -or -not $savedDb -or ($Namespace -ne $effectiveSavedNs)) {
+                $dbPathVal = if ($savedDb) { $savedDb } else { Join-Path $ConfigDir 'shiyi.db' }
+                $cfg = [ordered]@{
+                    db_path   = $dbPathVal
+                    namespace = $Namespace
+                }
+                Write-Utf8File -Path $cfgPath -Content (($cfg | ConvertTo-Json -Depth 4) + "`n")
+                Write-Host "Wrote local SQLite client config to $cfgPath"
             }
-            Write-Utf8File -Path $cfgPath -Content (($cfg | ConvertTo-Json -Depth 4) + "`n")
-            Write-Host "Wrote remote client config to $cfgPath"
+        } elseif ($Token) {
+            Write-Warning "Token was provided without -Url and no saved URL exists in $cfgPath; token was not written."
         }
-    } elseif ($Local) {
-        $cfg = [ordered]@{
-            db_path   = (Join-Path $ConfigDir 'shiyi.db')
-            namespace = $Namespace
-        }
-        Write-Utf8File -Path $cfgPath -Content (($cfg | ConvertTo-Json -Depth 4) + "`n")
-        Write-Host "Wrote local SQLite client config to $cfgPath"
-    } elseif ($Token) {
-        Write-Warning "Token was provided without -Url and no saved URL exists in $cfgPath; token was not written."
     }
-
-    $shiyiBin = Join-Path $BinDir 'shiyi.exe'
 
     if ($Client -eq 'antigravity') {
-        $pluginDir = Join-Path $HOME '.gemini\config\plugins\shiyi'
-        New-Item -ItemType Directory -Path $pluginDir -Force | Out-Null
-
-        $pluginJson = [ordered]@{
-            name   = 'shiyi'
-            author = [ordered]@{ name = 'Hanxun Wu' }
-        } | ConvertTo-Json -Depth 4
-        Write-Utf8File -Path (Join-Path $pluginDir 'plugin.json') -Content ($pluginJson + "`n")
-
-        $hooksJson = [ordered]@{
-            'shiyi-memory' = [ordered]@{
-                SessionStart  = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook SessionStart"; timeout = 5 })
-                PreInvocation = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook PreInvocation"; timeout = 5 })
-                PreToolUse    = @([ordered]@{ matcher = '*'; hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook PreToolUse"; timeout = 5 }) })
-                PostToolUse   = @([ordered]@{ matcher = '*'; hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook PostToolUse"; timeout = 5 }) })
-            }
-        } | ConvertTo-Json -Depth 8
-        Write-Utf8File -Path (Join-Path $pluginDir 'hooks.json') -Content ($hooksJson + "`n")
-
-        $skillDir = Join-Path $pluginDir 'skills\shiyi-memory-organize'
-        New-Item -ItemType Directory -Path $skillDir -Force | Out-Null
-        $skillText = ((& $shiyiBin skill) -join "`n") + "`n"
-        Write-Utf8File -Path (Join-Path $skillDir 'SKILL.md') -Content $skillText
-
-        $serverCfg = [ordered]@{
-            command = $shiyiBin
-            args    = @('mcp')
-        }
-        $mcpJson = [ordered]@{ mcpServers = [ordered]@{ shiyi = $serverCfg } } | ConvertTo-Json -Depth 6
-        Write-Utf8File -Path (Join-Path $pluginDir 'mcp_config.json') -Content ($mcpJson + "`n")
-        Write-Host "Configured Antigravity plugin in $pluginDir"
+        Configure-Antigravity -ShiyiBin $shiyiBin
     } elseif ($Client -eq 'codex') {
-        $codexDir = Join-Path $HOME '.codex'
-        New-Item -ItemType Directory -Path $codexDir -Force | Out-Null
-        $hooksPath = Join-Path $codexDir 'hooks.json'
-
-        if ((Test-Path $hooksPath) -and -not $Force -and -not (Select-String -Path $hooksPath -Pattern 'shiyi hook' -Quiet)) {
-            Write-Warning "Skipped $hooksPath because it already exists without Shiyi hooks (pass -Force to overwrite)."
-        } else {
-            $codexHooks = [ordered]@{
-                description = 'Shiyi proactive memory hooks for OpenAI Codex'
-                hooks       = [ordered]@{
-                    SessionStart     = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook --host codex SessionStart"; timeout = 5 }) })
-                    UserPromptSubmit = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook --host codex UserPromptSubmit"; timeout = 5 }) })
-                    PreToolUse       = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook --host codex PreToolUse"; timeout = 5; includeWorkspaceRoots = $true }) })
-                    PostToolUse      = @([ordered]@{ hooks = @([ordered]@{ type = 'command'; command = "`"$shiyiBin`" hook --host codex PostToolUse"; timeout = 5; includeWorkspaceRoots = $true }) })
-                }
-            } | ConvertTo-Json -Depth 8
-            Write-Utf8File -Path $hooksPath -Content ($codexHooks + "`n")
-            Write-Host "Configured Codex hooks in $hooksPath"
-        }
-
-        $skillDir = Join-Path $codexDir 'skills\shiyi-memory-organize'
-        New-Item -ItemType Directory -Path $skillDir -Force | Out-Null
-        $skillText = ((& $shiyiBin skill) -join "`n") + "`n"
-        Write-Utf8File -Path (Join-Path $skillDir 'SKILL.md') -Content $skillText
-        Write-Host "Installed Codex memory-organize skill in $skillDir"
-
-        $cfgToml = Join-Path $codexDir 'config.toml'
-        if ((Test-Path $cfgToml) -and (Select-String -Path $cfgToml -Pattern '^\[mcp_servers\.shiyi\]' -Quiet)) {
-            Write-Host "Codex MCP entry [mcp_servers.shiyi] already exists in $cfgToml; left unchanged."
-        } else {
-            $shiyiBinEsc = $shiyiBin.Replace('\', '\\').Replace('"', '\"')
-            $block = "`n[mcp_servers.shiyi]`ncommand = `"$shiyiBinEsc`"`nargs = [`"mcp`"]`n"
-            $existing = if (Test-Path $cfgToml) { [System.IO.File]::ReadAllText($cfgToml, $Utf8NoBom) } else { '' }
-            Write-Utf8File -Path $cfgToml -Content ($existing + $block)
-            Write-Host "Added [mcp_servers.shiyi] (stdio bridge via shiyi mcp) to $cfgToml"
-        }
+        Configure-Codex -ShiyiBin $shiyiBin
     }
 
-    Record-InstalledVersion -Ver $targetVer
+    $hopDepth = if ($env:SHIYI_HOP_DEPTH -match '^\d+$') { [int]$env:SHIYI_HOP_DEPTH } else { 0 }
+    if ($clientBinUpdated -and $hopDepth -eq 0) {
+        Update-InstalledClients -ShiyiBin $shiyiBin
+    }
+
+    if ($clientBinUpdated) {
+        Record-InstalledVersion -Ver $tagVer
+    }
 } finally {
     if (Test-Path $tmpDir) {
         Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue

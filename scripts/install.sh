@@ -16,11 +16,16 @@ NAMESPACE_SET=0
 SAVED_URL=""
 SAVED_TOKEN=""
 SAVED_NAMESPACE=""
+SAVED_DB=""
 SAVED_TIMEOUT_MS=""
 LOCAL_MODE=0
+LOCAL_MODE_SET=0
 INIT_SERVER=0
 DOCKER_MODE=0
 INSTALLED_BIN=0
+CLIENT_BIN_UPDATED=0
+SERVER_BIN_UPDATED=0
+DOCKER_UPDATED=0
 FORCE=0
 
 usage() {
@@ -41,7 +46,7 @@ Options:
   --local                   Configure local embedded SQLite mode (~/.config/shiyi/shiyi.db)
   --server                  Install/upgrade shiyid server (native binary, or Docker Compose if compose.yaml exists)
   --docker                  Deploy/upgrade shiyid via Docker Compose in ~/.config/shiyi/compose.yaml (implies --server)
-  --force                   Overwrite existing Codex hooks.json if present
+  --force                   Force reinstall even if already up to date, and overwrite existing Codex hooks.json
   -h, --help                Show this help message
 EOF
 }
@@ -93,17 +98,84 @@ ver_ge() {
   ! ver_lt "$1" "$2"
 }
 
+is_version_up_to_date() {
+  cur_ver="$1"
+  target_tag_ver="$2"
+  [ -n "$cur_ver" ] || return 1
+  if [ "$cur_ver" = "$target_tag_ver" ]; then
+    return 0
+  fi
+  if [ -z "$VERSION" ] && ver_lt "$target_tag_ver" "$cur_ver"; then
+    return 0
+  fi
+  return 1
+}
+
+detect_binary_version() {
+  bin_path="$1"
+  [ -x "$bin_path" ] || return 0
+  v="$("$bin_path" --version 2>/dev/null | awk '{print $2}' | head -n 1 || true)"
+  v="${v#v}"
+  if [ -n "$v" ] && [ "$v" != "0.0.0-dev" ]; then
+    printf '%s' "$v"
+  fi
+}
+
+detect_binary_mode() {
+  bin_path="$1"
+  [ -x "$bin_path" ] || return 0
+  out="$("$bin_path" --version 2>/dev/null | head -n 1 || true)"
+  case "$out" in
+    *"(local)"*)  printf 'local' ;;
+    *"(remote)"*) printf 'remote' ;;
+  esac
+}
+
+detect_docker_version() {
+  compose_path="${CONFIG_DIR}/compose.yaml"
+  [ -f "$compose_path" ] || return 0
+  command -v docker >/dev/null 2>&1 || return 0
+  v="$( (cd "$CONFIG_DIR" && docker compose exec -T shiyid /usr/local/bin/shiyid --version 2>/dev/null) | awk '{print $2}' | head -n 1 || true)"
+  v="${v#v}"
+  if [ -n "$v" ] && [ "$v" != "0.0.0-dev" ]; then
+    printf '%s' "$v"
+  fi
+}
+
+need_client_binary() {
+  if [ "$INIT_SERVER" -eq 1 ] && [ -z "$CLIENT" ] && [ -z "$URL" ] && [ "$LOCAL_MODE" -eq 0 ]; then
+    return 1
+  fi
+  return 0
+}
+
 detect_installed_version() {
-  for bin_path in "${BIN_DIR}/shiyi" "${BIN_DIR}/shiyid"; do
-    if [ -x "$bin_path" ]; then
-      v="$("$bin_path" --version 2>/dev/null | awk '{print $2}' | head -n 1 || true)"
-      v="${v#v}"
-      if [ -n "$v" ] && [ "$v" != "0.0.0-dev" ]; then
-        printf '%s' "$v"
-        return 0
-      fi
+  if need_client_binary; then
+    v="$(detect_binary_version "${BIN_DIR}/shiyi")"
+    if [ -n "$v" ]; then
+      printf '%s' "$v"
+      return 0
     fi
-  done
+  fi
+  if [ "$INIT_SERVER" -eq 1 ] && [ "$DOCKER_MODE" -eq 0 ]; then
+    v="$(detect_binary_version "${BIN_DIR}/shiyid")"
+    if [ -n "$v" ]; then
+      printf '%s' "$v"
+      return 0
+    fi
+  elif [ "$INIT_SERVER" -eq 1 ] && [ "$DOCKER_MODE" -eq 1 ]; then
+    v="$(detect_docker_version)"
+    if [ -n "$v" ]; then
+      printf '%s' "$v"
+      return 0
+    fi
+  else
+    v="$(detect_binary_version "${BIN_DIR}/shiyid")"
+    if [ -n "$v" ]; then
+      printf '%s' "$v"
+      return 0
+    fi
+  fi
   ver_file="${CONFIG_DIR}/installed-version"
   if [ -f "$ver_file" ]; then
     v="$(tr -d ' \t\r\n' < "$ver_file")"
@@ -117,10 +189,31 @@ detect_installed_version() {
 }
 
 record_installed_version() {
-  ver="$(normalize_ver "$1")"
+  ver="${1#v}"
   [ -n "$ver" ] || return 0
   mkdir -p "$CONFIG_DIR"
   printf '%s\n' "$ver" > "${CONFIG_DIR}/installed-version"
+}
+
+files_equal() {
+  if command -v cmp >/dev/null 2>&1; then
+    cmp -s "$1" "$2"
+  elif command -v diff >/dev/null 2>&1; then
+    diff -q "$1" "$2" >/dev/null 2>&1
+  else
+    return 1
+  fi
+}
+
+write_if_changed() {
+  dest="$1"
+  src="$2"
+  if [ -f "$dest" ] && files_equal "$src" "$dest"; then
+    return 1
+  fi
+  mkdir -p "$(dirname "$dest")"
+  cp "$src" "$dest"
+  return 0
 }
 
 resolve_local_migrations_dir() {
@@ -332,6 +425,7 @@ parse_args() {
         ;;
       --local)
         LOCAL_MODE=1
+        LOCAL_MODE_SET=1
         shift
         ;;
       --server)
@@ -387,7 +481,12 @@ load_saved_client_config() {
   SAVED_URL="$(read_json_string "$cfg_path" url)"
   SAVED_TOKEN="$(read_json_string "$cfg_path" token)"
   SAVED_NAMESPACE="$(read_json_string "$cfg_path" namespace)"
+  SAVED_DB="$(read_json_string "$cfg_path" db_path)"
   SAVED_TIMEOUT_MS="$(read_json_uint "$cfg_path" resolve_timeout_ms)"
+
+  if [ "$NAMESPACE_SET" -eq 0 ] && [ -n "$SAVED_NAMESPACE" ]; then
+    NAMESPACE="$SAVED_NAMESPACE"
+  fi
 
   if [ "$LOCAL_MODE" -eq 1 ]; then
     return 0
@@ -412,10 +511,6 @@ load_saved_client_config() {
       printf 'Note: Saved token in %s belongs to %s; pass --token for %s if required.\n' \
         "$cfg_path" "$saved_url_norm" "$url_norm"
     fi
-  fi
-
-  if [ "$NAMESPACE_SET" -eq 0 ] && [ -n "$SAVED_NAMESPACE" ]; then
-    NAMESPACE="$SAVED_NAMESPACE"
   fi
 
   if [ "$reused_token" -eq 1 ]; then
@@ -579,27 +674,41 @@ install_archive_binary() {
 install_binaries() {
   tag="$1"
   target="$2"
-  need_client=1
-  if [ "$INIT_SERVER" -eq 1 ] && [ -z "$CLIENT" ] && [ -z "$URL" ] && [ "$LOCAL_MODE" -eq 0 ]; then
-    need_client=0
-  fi
+  tag_ver="${tag#v}"
 
-  if [ "$need_client" -eq 1 ]; then
+  if need_client_binary; then
+    want_mode="remote"
     if [ "$LOCAL_MODE" -eq 1 ]; then
-      install_archive_binary "$tag" "shiyi-local-${target}.tar.gz" "shiyi"
-      printf 'Installed standalone local shiyi to %s/shiyi\n' "$BIN_DIR"
-    else
-      install_archive_binary "$tag" "shiyi-${target}.tar.gz" "shiyi"
-      printf 'Installed remote client shiyi to %s/shiyi\n' "$BIN_DIR"
+      want_mode="local"
     fi
-    INSTALLED_BIN=1
+    cur_ver="$(detect_binary_version "${BIN_DIR}/shiyi")"
+    cur_mode="$(detect_binary_mode "${BIN_DIR}/shiyi")"
+    if [ "$FORCE" -ne 1 ] && [ "$cur_mode" = "$want_mode" ] && is_version_up_to_date "$cur_ver" "$tag_ver"; then
+      printf 'shiyi is already up to date (%s, %s); skipping download.\n' "$cur_ver" "$cur_mode"
+    else
+      if [ "$LOCAL_MODE" -eq 1 ]; then
+        install_archive_binary "$tag" "shiyi-local-${target}.tar.gz" "shiyi"
+        printf 'Installed standalone local shiyi to %s/shiyi\n' "$BIN_DIR"
+      else
+        install_archive_binary "$tag" "shiyi-${target}.tar.gz" "shiyi"
+        printf 'Installed remote client shiyi to %s/shiyi\n' "$BIN_DIR"
+      fi
+      INSTALLED_BIN=1
+      CLIENT_BIN_UPDATED=1
+    fi
   fi
 
   if [ "$INIT_SERVER" -eq 1 ] && [ "$DOCKER_MODE" -eq 0 ]; then
-    srv_target="$(detect_server_target)"
-    install_archive_binary "$tag" "shiyid-${srv_target}.tar.gz" "shiyid"
-    printf 'Installed shiyid server to %s/shiyid\n' "$BIN_DIR"
-    INSTALLED_BIN=1
+    cur_srv_ver="$(detect_binary_version "${BIN_DIR}/shiyid")"
+    if [ "$FORCE" -ne 1 ] && is_version_up_to_date "$cur_srv_ver" "$tag_ver"; then
+      printf 'shiyid is already up to date (%s); skipping download.\n' "$cur_srv_ver"
+    else
+      srv_target="$(detect_server_target)"
+      install_archive_binary "$tag" "shiyid-${srv_target}.tar.gz" "shiyid"
+      printf 'Installed shiyid server to %s/shiyid\n' "$BIN_DIR"
+      INSTALLED_BIN=1
+      SERVER_BIN_UPDATED=1
+    fi
   fi
 }
 
@@ -636,7 +745,11 @@ write_client_config() {
     )
     printf 'Wrote remote client config to %s\n' "$cfg_path"
   elif [ "$LOCAL_MODE" -eq 1 ]; then
-    db_esc="$(json_escape "${CONFIG_DIR}/shiyi.db")"
+    if [ -f "$cfg_path" ] && [ -z "$SAVED_URL" ] && [ -n "$SAVED_DB" ] && [ "$NAMESPACE" = "${SAVED_NAMESPACE:-default}" ]; then
+      return 0
+    fi
+    db_path_val="${SAVED_DB:-${CONFIG_DIR}/shiyi.db}"
+    db_esc="$(json_escape "$db_path_val")"
     (
       umask 077
       cat > "$cfg_path" <<EOF
@@ -653,12 +766,38 @@ EOF
   fi
 }
 
-configure_antigravity() {
+is_antigravity_installed() {
   plugin_dir="${HOME}/.gemini/config/plugins/shiyi"
-  mkdir -p "${plugin_dir}"
-  shiyi_bin="$(json_escape "${BIN_DIR}/shiyi")"
+  [ -f "${plugin_dir}/plugin.json" ] \
+    || [ -f "${plugin_dir}/hooks.json" ] \
+    || [ -f "${plugin_dir}/mcp_config.json" ] \
+    || [ -f "${plugin_dir}/skills/shiyi-memory-organize/SKILL.md" ]
+}
 
-  cat > "${plugin_dir}/plugin.json" <<'EOF'
+is_codex_installed() {
+  codex_dir="${HOME}/.codex"
+  if [ -f "${codex_dir}/hooks.json" ] && grep -q 'shiyi hook' "${codex_dir}/hooks.json"; then
+    return 0
+  fi
+  if [ -f "${codex_dir}/skills/shiyi-memory-organize/SKILL.md" ]; then
+    return 0
+  fi
+  if [ -f "${codex_dir}/config.toml" ] && grep -q '^\[mcp_servers\.shiyi\]' "${codex_dir}/config.toml"; then
+    return 0
+  fi
+  return 1
+}
+
+configure_antigravity() {
+  is_auto="${1:-0}"
+  plugin_dir="${HOME}/.gemini/config/plugins/shiyi"
+  stage="${TMP_DIR}/antigravity"
+  rm -rf "$stage"
+  mkdir -p "$stage"
+  shiyi_bin="$(json_escape "${BIN_DIR}/shiyi")"
+  changed=0
+
+  cat > "${stage}/plugin.json" <<'EOF'
 {
   "name": "shiyi",
   "author": {
@@ -667,7 +806,7 @@ configure_antigravity() {
 }
 EOF
 
-  cat > "${plugin_dir}/hooks.json" <<EOF
+  cat > "${stage}/hooks.json" <<EOF
 {
   "shiyi-memory": {
     "SessionStart": [
@@ -712,11 +851,9 @@ EOF
 }
 EOF
 
-  skill_dir="${plugin_dir}/skills/shiyi-memory-organize"
-  mkdir -p "${skill_dir}"
-  "${BIN_DIR}/shiyi" skill > "${skill_dir}/SKILL.md"
+  "${BIN_DIR}/shiyi" skill > "${stage}/SKILL.md"
 
-  cat > "${plugin_dir}/mcp_config.json" <<EOF
+  cat > "${stage}/mcp_config.json" <<EOF
 {
   "mcpServers": {
     "shiyi": {
@@ -729,19 +866,38 @@ EOF
 }
 EOF
 
-  printf 'Configured Antigravity plugin in %s\n' "$plugin_dir"
+  if write_if_changed "${plugin_dir}/plugin.json" "${stage}/plugin.json"; then changed=1; fi
+  if write_if_changed "${plugin_dir}/hooks.json" "${stage}/hooks.json"; then changed=1; fi
+  if write_if_changed "${plugin_dir}/skills/shiyi-memory-organize/SKILL.md" "${stage}/SKILL.md"; then changed=1; fi
+  if write_if_changed "${plugin_dir}/mcp_config.json" "${stage}/mcp_config.json"; then changed=1; fi
+
+  if [ "$changed" -eq 1 ]; then
+    if [ "$is_auto" -eq 1 ]; then
+      printf 'Updated Antigravity plugin in %s\n' "$plugin_dir"
+    else
+      printf 'Configured Antigravity plugin in %s\n' "$plugin_dir"
+    fi
+  else
+    printf 'Antigravity plugin in %s is already up to date.\n' "$plugin_dir"
+  fi
 }
 
 configure_codex() {
+  is_auto="${1:-0}"
   codex_dir="${HOME}/.codex"
-  mkdir -p "$codex_dir"
+  stage="${TMP_DIR}/codex"
+  rm -rf "$stage"
+  mkdir -p "$stage" "$codex_dir"
   hooks_path="${codex_dir}/hooks.json"
   shiyi_bin="$(json_escape "${BIN_DIR}/shiyi")"
+  changed=0
 
   if [ -f "$hooks_path" ] && [ "$FORCE" -ne 1 ] && ! grep -q 'shiyi hook' "$hooks_path"; then
-    printf 'Skipped %s because it already exists without Shiyi hooks (pass --force to overwrite).\n' "$hooks_path" >&2
+    if [ "$is_auto" -eq 0 ]; then
+      printf 'Skipped %s because it already exists without Shiyi hooks (pass --force to overwrite).\n' "$hooks_path" >&2
+    fi
   else
-    cat > "$hooks_path" <<EOF
+    cat > "${stage}/hooks.json" <<EOF
 {
   "description": "Shiyi proactive memory hooks for OpenAI Codex",
   "hooks": {
@@ -794,29 +950,64 @@ configure_codex() {
   }
 }
 EOF
-    printf 'Configured Codex hooks in %s\n' "$hooks_path"
+    if write_if_changed "$hooks_path" "${stage}/hooks.json"; then
+      changed=1
+      if [ "$is_auto" -eq 0 ]; then
+        printf 'Configured Codex hooks in %s\n' "$hooks_path"
+      fi
+    fi
   fi
 
   skill_dir="${codex_dir}/skills/shiyi-memory-organize"
-  mkdir -p "${skill_dir}"
-  "${BIN_DIR}/shiyi" skill > "${skill_dir}/SKILL.md"
-  printf 'Installed Codex memory-organize skill in %s\n' "$skill_dir"
+  "${BIN_DIR}/shiyi" skill > "${stage}/SKILL.md"
+  if write_if_changed "${skill_dir}/SKILL.md" "${stage}/SKILL.md"; then
+    changed=1
+    if [ "$is_auto" -eq 0 ]; then
+      printf 'Installed Codex memory-organize skill in %s\n' "$skill_dir"
+    fi
+  fi
 
   cfg_toml="${codex_dir}/config.toml"
   if [ -f "$cfg_toml" ] && grep -q '^\[mcp_servers\.shiyi\]' "$cfg_toml"; then
-    printf 'Codex MCP entry [mcp_servers.shiyi] already exists in %s; left unchanged.\n' "$cfg_toml"
+    if [ "$is_auto" -eq 0 ]; then
+      printf 'Codex MCP entry [mcp_servers.shiyi] already exists in %s; left unchanged.\n' "$cfg_toml"
+    fi
   else
     {
       printf '\n[mcp_servers.shiyi]\n'
       printf 'command = "%s"\n' "$shiyi_bin"
       printf 'args = ["mcp"]\n'
     } >> "$cfg_toml"
-    printf 'Added [mcp_servers.shiyi] (stdio bridge via shiyi mcp) to %s\n' "$cfg_toml"
+    changed=1
+    if [ "$is_auto" -eq 0 ]; then
+      printf 'Added [mcp_servers.shiyi] (stdio bridge via shiyi mcp) to %s\n' "$cfg_toml"
+    fi
+  fi
+
+  if [ "$is_auto" -eq 1 ]; then
+    if [ "$changed" -eq 1 ]; then
+      printf 'Updated Codex integration in %s\n' "$codex_dir"
+    else
+      printf 'Codex integration in %s is already up to date.\n' "$codex_dir"
+    fi
+  elif [ "$changed" -eq 0 ]; then
+    printf 'Codex integration in %s is already up to date.\n' "$codex_dir"
+  fi
+}
+
+auto_update_installed_clients() {
+  [ -x "${BIN_DIR}/shiyi" ] || return 0
+  if [ "$CLIENT" != "antigravity" ] && is_antigravity_installed; then
+    configure_antigravity 1
+  fi
+  if [ "$CLIENT" != "codex" ] && is_codex_installed; then
+    configure_codex 1
   fi
 }
 
 deploy_docker_server() {
   tag="$1"
+  tag_ver="${tag#v}"
   need_cmd docker
   repo_lower="$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
   if [ -n "$VERSION" ]; then
@@ -827,6 +1018,17 @@ deploy_docker_server() {
 
   mkdir -p "$CONFIG_DIR"
   env_path="${CONFIG_DIR}/server.env"
+  compose_path="${CONFIG_DIR}/compose.yaml"
+
+  if [ "$FORCE" -ne 1 ] && [ -f "$env_path" ] && [ -f "$compose_path" ]; then
+    current_image="$(awk '/^[[:space:]]*image:[[:space:]]*/ { sub(/^[[:space:]]*image:[[:space:]]*/, ""); sub(/[[:space:]]*$/, ""); print; exit }' "$compose_path")"
+    running_ver="$(detect_docker_version)"
+    if [ "$current_image" = "$image_ref" ] && is_version_up_to_date "$running_ver" "$tag_ver"; then
+      printf 'shiyid Docker container is already up to date (%s); skipping.\n' "$running_ver"
+      return 0
+    fi
+  fi
+
   if [ -f "$env_path" ]; then
     printf 'Server env already exists at %s; left unchanged.\n' "$env_path"
   else
@@ -846,7 +1048,6 @@ EOF
     printf 'Generated server credentials in %s\n' "$env_path"
   fi
 
-  compose_path="${CONFIG_DIR}/compose.yaml"
   if [ -f "$compose_path" ]; then
     tmp_compose="${TMP_DIR}/compose.yaml"
     (
@@ -879,6 +1080,7 @@ EOF
   fi
 
   (cd "$CONFIG_DIR" && docker compose pull && docker compose up -d)
+  DOCKER_UPDATED=1
   printf 'Deployed shiyid Docker container (%s) from %s\n' "$image_ref" "$compose_path"
 }
 
@@ -967,6 +1169,7 @@ main() {
 
   target="$(detect_target)"
   tag="$(resolve_version)"
+  tag_ver="${tag#v}"
   target_ver="$(normalize_ver "$tag")"
   detect_saved_modes
   installed_ver="$(detect_installed_version)"
@@ -986,23 +1189,31 @@ main() {
     run_migrations "$manifest_path" "$tag" "$installed_ver" "$target_ver"
   fi
 
-  load_saved_client_config
-  write_client_config
+  if [ "$CLIENT_BIN_UPDATED" -eq 1 ] || [ -n "$CLIENT" ] || [ "$URL_SET" -eq 1 ] || [ "$TOKEN_SET" -eq 1 ] || [ "$NAMESPACE_SET" -eq 1 ] || [ "$LOCAL_MODE_SET" -eq 1 ] || [ -n "$URL" ] || [ -n "$TOKEN" ]; then
+    load_saved_client_config
+    write_client_config
+  fi
 
   case "$CLIENT" in
-    antigravity) configure_antigravity ;;
-    codex)       configure_codex ;;
+    antigravity) configure_antigravity 0 ;;
+    codex)       configure_codex 0 ;;
   esac
+
+  if [ "$CLIENT_BIN_UPDATED" -eq 1 ] && [ "${SHIYI_HOP_DEPTH:-0}" -eq 0 ]; then
+    auto_update_installed_clients
+  fi
 
   if [ "$INIT_SERVER" -eq 1 ]; then
     if [ "$DOCKER_MODE" -eq 1 ]; then
       deploy_docker_server "$tag"
-    else
+    elif [ "$SERVER_BIN_UPDATED" -eq 1 ] || [ ! -f "${CONFIG_DIR}/server.env" ]; then
       init_server_env
     fi
   fi
 
-  record_installed_version "$target_ver"
+  if [ "$INSTALLED_BIN" -eq 1 ] || [ "$DOCKER_UPDATED" -eq 1 ]; then
+    record_installed_version "$tag_ver"
+  fi
 
   if [ "$INSTALLED_BIN" -eq 1 ] && [ "${SHIYI_SKIP_PATH_NOTE:-0}" != "1" ]; then
     check_path
