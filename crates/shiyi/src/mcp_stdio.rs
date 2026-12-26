@@ -1,7 +1,4 @@
-use std::{
-    env,
-    io::{self, BufRead, Write},
-};
+use std::io::{BufRead, Write};
 
 use serde_json::Value;
 
@@ -9,16 +6,6 @@ use crate::{
     backend::{Backend, rpc_error},
     config::{ClientConfigOverrides, resolve_client_config_with},
 };
-
-pub async fn serve_stdio(overrides: ClientConfigOverrides) -> Result<(), String> {
-    serve_stdio_io(
-        overrides,
-        |k| env::var(k).ok(),
-        io::stdin().lock(),
-        io::stdout().lock(),
-    )
-    .await
-}
 
 pub async fn serve_stdio_io<F: Fn(&str) -> Option<String>, R: BufRead, W: Write>(
     overrides: ClientConfigOverrides,

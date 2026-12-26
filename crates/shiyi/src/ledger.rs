@@ -2,14 +2,13 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use serde::{Deserialize, Serialize};
 use shiyi_proto::{
-    ContextAction, ContextPlan, DirectiveLevel, EventKind, InvalidationEntry, PlannedItem,
-    estimate_tokens,
+    ContextAction, ContextPlan, DirectiveLevel, EventKind, PlannedItem, estimate_tokens,
 };
 use uuid::Uuid;
 
 const MAX_TRACKED_SESSIONS: usize = 64;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Default)]
 pub struct PackedDelivery {
     pub prompt_block: Option<String>,
     pub delivered_ids: Vec<String>,
@@ -18,7 +17,7 @@ pub struct PackedDelivery {
     pub stale_cache: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct ClientLedgerState {
     pub last_change_seq: u64,
     pub sessions: BTreeMap<String, BTreeMap<String, u64>>,
@@ -35,20 +34,27 @@ impl ClientLedgerState {
     }
 
     pub fn save(&self, path: &Path) {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+        if let Some(p) = path.parent() {
+            let _ = fs::create_dir_all(p);
         }
         let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), Uuid::now_v7()));
-        if let Ok(bytes) = serde_json::to_vec(self)
-            && fs::write(&tmp, bytes).is_ok()
+        if let Ok(b) = serde_json::to_vec(self)
+            && fs::write(&tmp, b).is_ok()
             && fs::rename(&tmp, path).is_err()
         {
             let _ = fs::remove_file(&tmp);
         }
     }
 
-    pub fn apply_invalidations(&mut self, change_seq: u64, entries: &[InvalidationEntry]) {
-        for inv in entries {
+    pub fn pack_plan(
+        &mut self,
+        session_id: &str,
+        event_kind: EventKind,
+        plan: &ContextPlan,
+        token_budget: usize,
+        stale_cache: bool,
+    ) -> PackedDelivery {
+        for inv in &plan.invalidations {
             if matches!(
                 inv.kind.as_str(),
                 "archived" | "revoked" | "purged" | "superseded"
@@ -61,19 +67,8 @@ impl ClientLedgerState {
                 }
             }
         }
-        self.last_change_seq = self.last_change_seq.max(change_seq);
-    }
-
-    pub fn pack_plan(
-        &mut self,
-        session_id: &str,
-        event_kind: EventKind,
-        plan: &ContextPlan,
-        token_budget: usize,
-        stale_cache: bool,
-    ) -> PackedDelivery {
-        self.apply_invalidations(plan.change_seq, &plan.invalidations);
-        let delivered_map = self.sessions.entry(session_id.into()).or_default();
+        self.last_change_seq = self.last_change_seq.max(plan.change_seq);
+        let delivered = self.sessions.entry(session_id.into()).or_default();
         let (mut lines, mut delivered_ids, mut truncated_ids, mut used) =
             (Vec::new(), Vec::new(), Vec::new(), 0usize);
 
@@ -83,7 +78,7 @@ impl ClientLedgerState {
             let re_remind = event_kind == EventKind::ToolCall
                 || (event_kind == EventKind::ToolResult && item.is_diagnostic)
                 || item.directive_level == DirectiveLevel::MandatoryBlock;
-            if delivered_map.get(&item.claim_id) == Some(&item.rev) && !re_remind {
+            if delivered.get(&item.claim_id) == Some(&item.rev) && !re_remind {
                 continue;
             }
             let line = format!(
@@ -99,7 +94,7 @@ impl ClientLedgerState {
                 continue;
             }
             used += est;
-            delivered_map.insert(item.claim_id.clone(), item.rev);
+            delivered.insert(item.claim_id.clone(), item.rev);
             delivered_ids.push(item.claim_id.clone());
             lines.push(line);
         }
@@ -142,9 +137,7 @@ impl ClientLedgerState {
             event_id,
             change_seq: self.last_change_seq,
             required,
-            suggestions: Vec::new(),
-            invalidations: Vec::new(),
-            actions: Vec::new(),
+            ..ContextPlan::default()
         }
     }
 }

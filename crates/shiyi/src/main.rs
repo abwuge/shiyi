@@ -1,15 +1,12 @@
-#[cfg(feature = "local")]
-use std::path::PathBuf;
+#[cfg(all(unix, not(feature = "local")))]
+use std::time::Duration;
+use std::{env, io};
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
-use shiyi::{config::ClientConfigOverrides, hook::run_hook, mcp_stdio::serve_stdio};
+#[cfg(all(unix, not(feature = "local")))]
+use shiyi::{backend::serve_relay, config::load_client_config};
+use shiyi::{config::ClientConfigOverrides, hook::run_hook, mcp_stdio::serve_stdio_io};
 use shiyi_proto::{ORGANIZE_SKILL, VERSION};
-
-const MODE_TAG: &str = if cfg!(feature = "local") {
-    "local"
-} else {
-    "remote"
-};
 
 #[derive(Parser)]
 #[command(
@@ -17,17 +14,8 @@ const MODE_TAG: &str = if cfg!(feature = "local") {
     about = "Shiyi agent memory client (lifecycle hooks and stdio MCP bridge)"
 )]
 struct Cli {
-    #[cfg(not(feature = "local"))]
-    #[arg(long)]
-    url: Option<String>,
-    #[cfg(not(feature = "local"))]
-    #[arg(long)]
-    token: Option<String>,
-    #[cfg(feature = "local")]
-    #[arg(long)]
-    db: Option<PathBuf>,
-    #[arg(long)]
-    namespace: Option<String>,
+    #[command(flatten)]
+    overrides: ClientConfigOverrides,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -44,30 +32,44 @@ enum Cmd {
     Mcp,
     /// Print the built-in memory organization skill (SKILL.md)
     Skill,
+    #[cfg(all(unix, not(feature = "local")))]
+    #[command(hide = true)]
+    Relay,
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let ver: &'static str = Box::leak(format!("{VERSION} ({MODE_TAG})").into_boxed_str());
-    let matches = Cli::command().version(ver).get_matches();
-    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
-    let overrides = ClientConfigOverrides {
-        #[cfg(not(feature = "local"))]
-        url: cli.url,
-        #[cfg(not(feature = "local"))]
-        token: cli.token,
-        #[cfg(feature = "local")]
-        db_path: cli.db,
-        namespace: cli.namespace,
+    let mode = if cfg!(feature = "local") {
+        "local"
+    } else {
+        "remote"
     };
+    let ver: &'static str = Box::leak(format!("{VERSION} ({mode})").into_boxed_str());
+    let cli = Cli::from_arg_matches(&Cli::command().version(ver).get_matches())
+        .unwrap_or_else(|e| e.exit());
     match cli.cmd {
         Cmd::Skill => print!("{ORGANIZE_SKILL}"),
-        Cmd::Hook { host, event } => run_hook(&host, event, &overrides).await,
+        Cmd::Hook { host, event } => run_hook(&host, event, &cli.overrides).await,
         Cmd::Mcp => {
-            if let Err(e) = serve_stdio(overrides).await {
+            if let Err(e) = serve_stdio_io(
+                cli.overrides,
+                |k| env::var(k).ok(),
+                io::stdin().lock(),
+                io::stdout().lock(),
+            )
+            .await
+            {
                 eprintln!("shiyi mcp error: {e}");
                 std::process::exit(1);
             }
+        }
+        #[cfg(all(unix, not(feature = "local")))]
+        Cmd::Relay => {
+            let _ = serve_relay(
+                &load_client_config(&cli.overrides),
+                Duration::from_secs(900),
+            )
+            .await;
         }
     }
 }

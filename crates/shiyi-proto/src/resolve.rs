@@ -68,7 +68,7 @@ pub enum ContextAction {
     BlockTool { claim_id: String, reason: String },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ContextPlan {
     pub event_id: String,
     pub change_seq: u64,

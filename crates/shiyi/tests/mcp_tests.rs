@@ -1,6 +1,9 @@
-#[cfg(not(feature = "local"))]
-use std::sync::{Arc, Mutex, atomic::AtomicBool};
 use std::{collections::BTreeMap, fs};
+#[cfg(not(feature = "local"))]
+use std::{
+    sync::{Arc, Mutex, atomic::AtomicBool},
+    time::Duration,
+};
 
 #[cfg(not(feature = "local"))]
 use axum::{
@@ -11,6 +14,8 @@ use axum::{
     routing::post,
 };
 use serde_json::{Value, json};
+#[cfg(all(unix, not(feature = "local")))]
+use shiyi::backend::serve_relay;
 #[cfg(not(feature = "local"))]
 use shiyi::backend::{Backend, check_server_version};
 #[cfg(feature = "local")]
@@ -196,6 +201,72 @@ async fn remote_config_stdio_reload_resolve_and_version_check() {
             .contains("9.9.9")
     );
     assert!(check_server_version(Some("9.9.9"), &warned).is_none());
+}
+
+#[cfg(not(feature = "local"))]
+#[tokio::test]
+async fn remote_boot_timeout_floor_and_unix_relay_lifecycle() {
+    let dir = tempdir().unwrap();
+    let eng = seed_boot_rule(&dir.path().join("server.db"));
+    let app = Router::new()
+        .route(
+            "/mcp",
+            post(
+                move |State(eng): State<Arc<MemoryEngine>>, Json(body): Json<Value>| async move {
+                    tokio::time::sleep(Duration::from_millis(220)).await;
+                    Json(handle_mcp_request(&eng, None, "hook", "api-admin", None, body).unwrap())
+                },
+            ),
+        )
+        .with_state(eng);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let state_dir = dir.path().join("state");
+    let cfg = shiyi::config::ResolvedClientConfig {
+        url: Some(format!("http://{addr}")),
+        token: None,
+        namespace: "default".into(),
+        resolve_timeout_ms: Some(100),
+        local_db_configured: false,
+        state_dir: state_dir.clone(),
+    };
+    let boot_ev = ResolveEvent {
+        kind: EventKind::Boot,
+        ..ResolveEvent::default()
+    };
+    // Boot uses its 4s budget floor and succeeds even when delay (220ms) > resolve_timeout_ms (100ms).
+    let packed = Backend::open(&cfg, state_dir.clone(), false)
+        .unwrap()
+        .resolve_and_pack("boot-floor-1", &ResolveContext::default(), boot_ev.clone())
+        .await;
+    assert!(!packed.stale_cache && packed.prompt_block.unwrap().contains("Commit locally"));
+
+    #[cfg(unix)]
+    {
+        let relay_cfg = cfg.clone();
+        let relay =
+            tokio::spawn(async move { serve_relay(&relay_cfg, Duration::from_secs(5)).await });
+        let sock = state_dir.join("relay.sock");
+        for _ in 0..40 {
+            if sock.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(sock.exists());
+        let via_relay = Backend::open(&cfg, state_dir, false)
+            .unwrap()
+            .resolve_and_pack("relay-sess-1", &ResolveContext::default(), boot_ev)
+            .await;
+        assert!(
+            !via_relay.stale_cache && via_relay.prompt_block.unwrap().contains("Commit locally")
+        );
+        relay.abort();
+        let _ = fs::remove_file(&sock);
+    }
+    srv.abort();
 }
 
 #[cfg(feature = "local")]

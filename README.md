@@ -108,7 +108,7 @@ Clients with command-based lifecycle hooks (`SessionStart`, `PreInvocation` / `U
 - **Antigravity** (`clients/antigravity/`): Native plugin bundling lifecycle hooks, `shiyi mcp` stdio config, and the built-in `shiyi-memory-organize` skill.
 - **Codex** (`clients/codex/`): `shiyi hook --host codex` with `~/.codex/hooks.json`, built-in `shiyi-memory-organize` skill, and `shiyi mcp` stdio config ([clients/codex/README.md](clients/codex/README.md)).
 
-Both `shiyi hook` and `shiyi mcp` share the same Shiyi client config (`client.json` / `.env`) and work against either a remote `shiyid` server or a local embedded SQLite database.
+Both `shiyi hook` and `shiyi mcp` share the same Shiyi client config (`client.json` / `.env`) and work against either a remote `shiyid` server or a local embedded SQLite database. In remote mode, `SessionStart` uses at least a 4 s total timeout budget (retrying only on fast failures) and macOS/Linux hooks automatically spawn a short-idle local Unix-socket relay (`state/relay.sock`) to reuse persistent HTTP/2 connections across hook invocations.
 
 ## Trust and Lifecycle Boundaries
 
