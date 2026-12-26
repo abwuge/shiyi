@@ -34,7 +34,7 @@ Release artifacts are published as three dedicated packages on [GitHub Releases]
 curl -fsSL https://raw.githubusercontent.com/abwuge/shiyi/main/scripts/install.sh | sh
 ```
 
-Re-running the installer checks the installed version and skips downloading binaries (or re-pulling a running Docker Compose server) when already up to date (pass `--force` / `-Force` to reinstall). When `shiyi` upgrades, the installer automatically discovers already-configured hook clients on the machine (Antigravity under `~/.gemini/config/plugins/shiyi`, Codex under `~/.codex`) and updates their hooks, MCP config, or bundled `SKILL.md` only if changed.
+Re-running the installer checks the installed version, replaces binaries atomically (safe while `shiyi mcp` or hooks are running), and skips downloading binaries (or re-pulling a running Docker Compose server) when already up to date (pass `--force` / `-Force` to reinstall). When `shiyi` upgrades, the installer automatically discovers already-configured hook clients on the machine (Antigravity under `~/.gemini/config/plugins/shiyi`, Codex under `~/.codex`) and updates their hooks, MCP config, or bundled `SKILL.md` only if changed.
 
 Install and configure a hook client in one command (`--client antigravity` or `--client codex`):
 

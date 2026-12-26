@@ -667,8 +667,11 @@ install_archive_binary() {
   mkdir -p "$extract_dir" "$BIN_DIR"
   tar -xzf "${TMP_DIR}/${archive_name}" -C "$extract_dir"
   [ -f "${extract_dir}/${bin_name}" ] || die "Expected binary '${bin_name}' missing from ${archive_name}"
-  cp "${extract_dir}/${bin_name}" "${BIN_DIR}/${bin_name}"
-  chmod 0755 "${BIN_DIR}/${bin_name}"
+  tmp_bin="${BIN_DIR}/.${bin_name}.tmp.$$"
+  rm -f "$tmp_bin"
+  cp "${extract_dir}/${bin_name}" "$tmp_bin"
+  chmod 0755 "$tmp_bin"
+  mv -f "$tmp_bin" "${BIN_DIR}/${bin_name}"
 }
 
 install_binaries() {
