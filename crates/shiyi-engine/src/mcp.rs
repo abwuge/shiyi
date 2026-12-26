@@ -67,14 +67,14 @@ pub fn handle_mcp_request(
     body: Value,
 ) -> Option<Value> {
     let id = body.get("id").cloned();
-    let method = body.get("method").and_then(Value::as_str).unwrap_or("");
+    let method = opt_str(&body, "method").unwrap_or("");
     let params = body.get("params").cloned().unwrap_or_else(|| json!({}));
     if id.is_none() && method.starts_with("notifications/") {
         return None;
     }
     let result = match method {
         "initialize" => Ok(json!({
-            "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-03-26"),
+            "protocolVersion": opt_str(&params, "protocolVersion").unwrap_or("2025-03-26"),
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": "shiyi", "version": crate::VERSION },
             "instructions": MCP_INSTRUCTIONS
@@ -128,10 +128,12 @@ fn app_err(code: u16) -> impl FnOnce(crate::CoreError) -> ToolErr {
     move |e| ToolErr::App(code, e.to_string())
 }
 
+fn opt_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
+}
+
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolErr> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolErr::Rpc(400, -32602, format!("missing {key}")))
+    opt_str(args, key).ok_or_else(|| ToolErr::Rpc(400, -32602, format!("missing {key}")))
 }
 
 fn parse_ctx(args: &Value) -> Result<ResolveContext, ToolErr> {
@@ -151,10 +153,7 @@ fn handle_tool_call(
     params: &Value,
 ) -> Result<Value, (i64, String)> {
     let start = Instant::now();
-    let name = params
-        .get("name")
-        .and_then(Value::as_str)
-        .ok_or((-32602, "missing tool name".into()))?;
+    let name = opt_str(params, "name").ok_or((-32602, "missing tool name".into()))?;
     let args = params
         .get("arguments")
         .cloned()
@@ -162,9 +161,7 @@ fn handle_tool_call(
     if name == "memory_invocations" {
         return Ok(handle_invocations_tool(invocations, &args));
     }
-    let ns = args
-        .get("namespace")
-        .and_then(Value::as_str)
+    let ns = opt_str(&args, "namespace")
         .unwrap_or(DEFAULT_NAMESPACE)
         .to_string();
     let mut rec = InvocationRecord {
@@ -203,7 +200,7 @@ fn handle_invocations_tool(invocations: Option<&InvocationLogger>, args: &Value)
         .get("since_hours")
         .and_then(Value::as_i64)
         .map(|h| now_ms().saturating_sub(h.saturating_mul(3_600_000)));
-    if args.get("mode").and_then(Value::as_str) == Some("recent") {
+    if opt_str(args, "mode") == Some("recent") {
         let mut q: InvocationQuery = serde_json::from_value(args.clone()).unwrap_or_default();
         (q.since_ms, q.limit) = (since_ms, Some(q.limit.unwrap_or(30).clamp(1, 200)));
         return logger
@@ -238,9 +235,11 @@ fn dispatch_tool(
             res.map(ok_tool).map_err(app_err(500))
         }
         "memory_search" => {
-            let q = args.get("query").and_then(Value::as_str).unwrap_or("");
-            let proj = args.get("project").and_then(Value::as_str);
-            let prefix = args.get("key_prefix").and_then(Value::as_str);
+            let (q, proj, prefix) = (
+                opt_str(&args, "query").unwrap_or(""),
+                opt_str(&args, "project"),
+                opt_str(&args, "key_prefix"),
+            );
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(10) as usize;
             rec.project = proj.map(String::from);
             rec.query_text = (!q.is_empty())
@@ -295,10 +294,7 @@ fn dispatch_tool(
         }
         "memory_undo_batch" => {
             let bid = req_str(&args, "batch_id")?;
-            let reason = args
-                .get("reason")
-                .and_then(Value::as_str)
-                .unwrap_or("undo via MCP");
+            let reason = opt_str(&args, "reason").unwrap_or("undo via MCP");
             rec.query_text = Some(bid.into());
             let res = engine
                 .undo_batch(bid, caller_id, reason)
@@ -322,7 +318,7 @@ fn dispatch_tool(
                 .cloned()
                 .and_then(|v| serde_json::from_value(v).ok())
                 .unwrap_or(ActorRole::User);
-            let reason = args.get("reason").and_then(Value::as_str).unwrap_or(act);
+            let reason = opt_str(&args, "reason").unwrap_or(act);
             rec.query_text = Some(format!("{act}:{cid}"));
             let (c, seq) = engine
                 .transition_status(cid, status, role, caller_id, reason)

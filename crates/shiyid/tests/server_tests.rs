@@ -314,6 +314,23 @@ async fn mcp_discovery_challenge_and_tools_list_expose_oauth_and_schemas() {
             .iter()
             .any(|v| v == "user_message")
     );
+
+    let tr_full = mcp_call(
+        &srv,
+        API_TOKEN,
+        json!({ "jsonrpc": "2.0", "id": 10, "method": "shiyi/tool_rules", "params": { "namespace": "default" } }),
+    )
+    .await;
+    let seq = tr_full["result"]["change_seq"].as_u64().unwrap();
+    assert!(tr_full["result"]["rules"].is_array());
+    let tr_same = mcp_call(
+        &srv,
+        API_TOKEN,
+        json!({ "jsonrpc": "2.0", "id": 11, "method": "shiyi/tool_rules", "params": { "namespace": "default", "last_change_seq": seq } }),
+    )
+    .await;
+    assert_eq!(tr_same["result"]["change_seq"].as_u64(), Some(seq));
+    assert!(tr_same["result"].get("rules").is_none());
 }
 
 #[tokio::test]

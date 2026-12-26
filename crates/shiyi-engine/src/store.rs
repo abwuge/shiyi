@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use uuid::Uuid;
 
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
     Result, SourceKind, UndoBatchResult, UndoConflict, redact_secrets,
     retrieve::{
         CLAIM_SELECT_C, CLAIM_SELECT_COLS, current_change_seq, explain_query, load_claim_by_id,
-        load_claim_relations, query_claims, resolve_plan, row_to_claim, scan_embedding_scores,
+        load_claim_relations, query_claim_opt, query_claims, resolve_plan, scan_embedding_scores,
         scope_is_wider_than,
     },
     schema::init_schema,
@@ -356,10 +356,7 @@ fn load_claim_by_id_or_key(
     let sql = format!(
         "SELECT {CLAIM_SELECT_COLS} FROM claims WHERE namespace = ?1 AND key = ?2 ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, rev DESC LIMIT 1"
     );
-    Ok(conn
-        .prepare_cached(&sql)?
-        .query_row(params![namespace, id_or_key], row_to_claim)
-        .optional()?)
+    query_claim_opt(conn, &sql, params![namespace, id_or_key])
 }
 
 fn check_draft_governance(
@@ -760,17 +757,15 @@ fn find_active_conflict(tx: &Connection, claim: &Claim) -> Result<Option<Claim>>
     let sql = format!(
         "SELECT {CLAIM_SELECT_COLS} FROM claims WHERE namespace = ?1 AND key = ?2 AND status = 'active' AND COALESCE(scope_project, '') = COALESCE(?3, '') LIMIT 1"
     );
-    Ok(tx
-        .prepare_cached(&sql)?
-        .query_row(
-            params![
-                &claim.scope.namespace,
-                &claim.key,
-                claim.scope.project.as_deref()
-            ],
-            row_to_claim,
-        )
-        .optional()?)
+    query_claim_opt(
+        tx,
+        &sql,
+        params![
+            &claim.scope.namespace,
+            &claim.key,
+            claim.scope.project.as_deref()
+        ],
+    )
 }
 
 fn upsert_claim_row(tx: &Connection, c: &Claim) -> Result<()> {

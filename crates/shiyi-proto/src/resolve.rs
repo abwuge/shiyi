@@ -76,6 +76,8 @@ pub struct ContextPlan {
     pub suggestions: Vec<PlannedItem>,
     pub invalidations: Vec<InvalidationEntry>,
     pub actions: Vec<ContextAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_rules: Option<Vec<Claim>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

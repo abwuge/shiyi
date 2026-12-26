@@ -1,6 +1,6 @@
-use std::{collections::BTreeMap, env, fs, path::PathBuf};
+use std::{env, fs, path::PathBuf};
 
-use serde_json::{Deserializer, Value};
+use serde_json::Value;
 #[cfg(feature = "local")]
 use shiyi_engine::embed::EmbeddingConfig;
 use shiyi_proto::DEFAULT_NAMESPACE;
@@ -29,7 +29,7 @@ pub struct ResolvedClientConfig {
     #[cfg(not(feature = "local"))]
     pub resolve_timeout_ms: Option<u64>,
     #[cfg(not(feature = "local"))]
-    pub local_db_configured: bool,
+    pub tool_sync_secs: Option<u64>,
     #[cfg(feature = "local")]
     pub db_path: PathBuf,
     #[cfg(feature = "local")]
@@ -44,31 +44,6 @@ pub struct ResolvedClientConfig {
 
 fn clean(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
-}
-
-pub fn parse_dotenv(content: &str) -> BTreeMap<String, String> {
-    content
-        .lines()
-        .filter_map(|raw| {
-            let l = raw.trim();
-            let l = l.strip_prefix("export ").map_or(l, str::trim_start);
-            let (k, v) = (!l.is_empty() && !l.starts_with('#'))
-                .then(|| l.split_once('='))
-                .flatten()?;
-            let (k, raw) = (k.trim(), v.trim());
-            let val = if let Some((s, _)) = raw.strip_prefix('\'').and_then(|r| r.split_once('\''))
-            {
-                s.into()
-            } else if raw.starts_with('"')
-                && let Some(Ok(s)) = Deserializer::from_str(raw).into_iter::<String>().next()
-            {
-                s
-            } else {
-                raw.split(" #").next().unwrap_or(raw).trim().into()
-            };
-            (!k.is_empty()).then(|| (k.into(), val))
-        })
-        .collect()
 }
 
 pub fn load_client_config(overrides: &ClientConfigOverrides) -> ResolvedClientConfig {
@@ -89,17 +64,13 @@ pub fn resolve_client_config_with<F: Fn(&str) -> Option<String>>(
         })
         .unwrap_or_else(|| env::temp_dir().join("shiyi"));
     let path_or = |v: Option<String>, f| v.map_or_else(|| base.join(f), PathBuf::from);
-    let dotenv = fs::read_to_string(path_or(ev("SHIYI_ENV_FILE"), ".env"))
-        .map(|s| parse_dotenv(&s))
-        .unwrap_or_default();
-    let get_env = |k: &str| ev(k).or_else(|| clean(dotenv.get(k).cloned()));
-    let file: Value = fs::read(path_or(get_env("SHIYI_CONFIG"), "client.json"))
+    let file: Value = fs::read(path_or(ev("SHIYI_CONFIG"), "client.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or(Value::Null);
-    let get = |ek, jk| get_env(ek).or_else(|| clean(file[jk].as_str().map(String::from)));
+    let get = |ek, jk| ev(ek).or_else(|| clean(file[jk].as_str().map(String::from)));
     let u64v = |ek, jk| {
-        get_env(ek)
+        ev(ek)
             .and_then(|v| v.parse().ok())
             .or_else(|| file[jk].as_u64())
     };
@@ -115,17 +86,12 @@ pub fn resolve_client_config_with<F: Fn(&str) -> Option<String>>(
             .map(|u| u.trim_end_matches('/').into()),
         token: clean(overrides.token.clone()).or_else(|| get("SHIYI_TOKEN", "token")),
         resolve_timeout_ms: u64v("SHIYI_TIMEOUT_MS", "resolve_timeout_ms"),
-        local_db_configured: get("SHIYI_DB", "db_path").is_some(),
+        tool_sync_secs: u64v("SHIYI_TOOL_SYNC_SECS", "tool_sync_secs"),
         namespace,
         state_dir,
     };
     #[cfg(feature = "local")]
     {
-        if let Some(url) = get("SHIYI_URL", "url") {
-            eprintln!(
-                "shiyi (local): ignoring remote url '{url}'; install the thin remote shiyi build to connect to a remote server"
-            );
-        }
         let db_path = overrides
             .db_path
             .clone()

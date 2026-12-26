@@ -1,7 +1,7 @@
 use std::{env, io, path::Path};
 
 use serde_json::{Value, json};
-use shiyi_proto::{ContextAction, EventKind, ResolveContext, ResolveEvent, Scope};
+use shiyi_proto::{ContextAction, EventKind, ResolveContext, ResolveEvent, Scope, VERSION};
 
 use crate::{
     backend::Backend,
@@ -72,26 +72,25 @@ fn build_context(
         paths.push(cwd.into());
     }
     let ws = paths.iter().find(|p| !p.is_empty()).cloned();
-    if let Some((_, args)) = tc {
-        paths.extend(
-            ["Path", "path", "TargetFile", "file_path"]
-                .into_iter()
-                .filter_map(|k| args[k].as_str().map(String::from)),
-        );
+    if let Some((_, args)) = tc
+        && let Some(p) = pick_str(args, &["Path", "path", "TargetFile", "file_path"])
+    {
+        paths.push(p.into());
     }
+    let project = ws
+        .as_deref()
+        .and_then(|p| Path::new(p).file_name()?.to_str())
+        .map(String::from);
     ResolveContext {
         scope: Scope {
             namespace: namespace.into(),
-            project: ws
-                .as_deref()
-                .and_then(|p| Path::new(p).file_name()?.to_str())
-                .map(String::from),
+            project,
             workspace: ws,
             agent: Some(if codex { "codex" } else { "antigravity" }.into()),
         },
         active_paths: paths,
         environment: Some(env::consts::OS.into()),
-        ..ResolveContext::default()
+        ..Default::default()
     }
 }
 
@@ -126,12 +125,14 @@ fn extract_codex_tool_error(resp: &Value) -> Option<String> {
             .then(|| s.clone())
         }
         Value::Object(_) => {
-            let code = resp["exit_code"].as_i64().or(resp["exitCode"].as_i64());
-            if resp["isError"] == true || resp["ok"] == false || code.is_some_and(|c| c != 0) {
+            let nz = resp["exit_code"]
+                .as_i64()
+                .or(resp["exitCode"].as_i64())
+                .is_some_and(|c| c != 0);
+            if resp["isError"] == true || resp["ok"] == false || nz {
                 Some(resp.to_string())
             } else {
-                resp["error"]
-                    .as_str()
+                pick_str(resp, &["error"])
                     .filter(|e| !e.trim().is_empty())
                     .map(String::from)
             }
@@ -142,15 +143,11 @@ fn extract_codex_tool_error(resp: &Value) -> Option<String> {
 
 fn clean_hook_query(mut rest: &str) -> String {
     let mut out = String::with_capacity(rest.len());
-    while let Some(s) = rest.find("@[") {
+    while let Some(s) = rest.find("@[")
+        && let Some(e) = rest[s + 2..].find(']')
+    {
         out.push_str(&rest[..s]);
-        match rest[s + 2..].find(']') {
-            Some(e) => rest = &rest[s + 2 + e + 1..],
-            None => {
-                out.push_str("@[");
-                rest = &rest[s + 2..];
-            }
-        }
+        rest = &rest[s + 2 + e + 1..];
     }
     out.push_str(rest);
     out.trim().into()
@@ -161,6 +158,14 @@ fn inject_json(codex: bool, codex_event: &str, text: String) -> Value {
         json!({ "hookSpecificOutput": { "hookEventName": codex_event, "additionalContext": text } })
     } else {
         json!({ "injectSteps": [{ "systemMessage": { "systemMessage": text } }] })
+    }
+}
+
+fn make_event(kind: EventKind, text: Option<String>) -> ResolveEvent {
+    ResolveEvent {
+        kind,
+        text,
+        ..Default::default()
     }
 }
 
@@ -177,32 +182,36 @@ async fn dispatch_event(
     match event_name {
         "SessionStart" => {
             let guide = SESSION_START_GUIDE.trim();
-            let ev = ResolveEvent {
-                kind: EventKind::Boot,
-                ..Default::default()
-            };
-            let packed = backend.resolve_and_pack(sid, &ctx, ev).await;
-            let text = match packed.prompt_block {
+            let packed = backend
+                .resolve_and_pack(sid, &ctx, make_event(EventKind::Boot, None))
+                .await;
+            let mut text = match packed.prompt_block {
                 Some(b) => format!("{guide}\n\n{b}"),
                 None if packed.stale_cache => format!(
                     "{guide}\n\n[Shiyi warning] Failed to load boot rules and offline cache is empty; call memory_search to inspect standing rules."
                 ),
                 None => guide.into(),
             };
+            if let Some(srv) = packed
+                .server_version
+                .as_deref()
+                .filter(|v| !v.is_empty() && *v != VERSION)
+            {
+                text.push_str(&format!("\n\n[Shiyi warning] Client version ({VERSION}) differs from server version ({srv}); upgrade client or server to match."));
+            }
             inject_json(codex, "SessionStart", text)
         }
         "PreInvocation" | "UserPromptSubmit" => {
             let mut blocks = backend.diagnostics(sid, None);
             let q = clean_hook_query(pick_str(input, &["lastUserInput", "prompt"]).unwrap_or(""));
-            if (codex || input["invocationNum"].as_u64().unwrap_or(0) == 0) && !q.is_empty() {
-                let ev = ResolveEvent {
-                    kind: EventKind::UserMessage,
-                    text: Some(q),
-                    ..Default::default()
-                };
-                if let Some(b) = backend.resolve_and_pack(sid, &ctx, ev).await.prompt_block {
-                    blocks.insert(0, b);
-                }
+            if (codex || input["invocationNum"].as_u64().unwrap_or(0) == 0)
+                && !q.is_empty()
+                && let Some(b) = backend
+                    .resolve_and_pack(sid, &ctx, make_event(EventKind::UserMessage, Some(q)))
+                    .await
+                    .prompt_block
+            {
+                blocks.insert(0, b);
             }
             if blocks.is_empty() {
                 json!({})
@@ -219,13 +228,8 @@ async fn dispatch_event(
             let Some((tool, family, text)) = tool_event_ctx(tc) else {
                 return allow;
             };
-            let ev = ResolveEvent {
-                kind: EventKind::ToolCall,
-                text: Some(text),
-                tool_name: Some(tool),
-                command_family: family,
-                ..Default::default()
-            };
+            let mut ev = make_event(EventKind::ToolCall, Some(text));
+            (ev.tool_name, ev.command_family) = (Some(tool), family);
             let packed = backend.resolve_and_pack(sid, &ctx, ev).await;
             if let Some(ContextAction::BlockTool { reason, .. }) = packed.actions.into_iter().next()
             {
@@ -245,8 +249,7 @@ async fn dispatch_event(
             allow
         }
         "PostToolUse" => {
-            let err = input["error"]
-                .as_str()
+            let err = pick_str(input, &["error"])
                 .filter(|s| !s.trim().is_empty())
                 .map(String::from)
                 .or_else(|| {
@@ -255,18 +258,12 @@ async fn dispatch_event(
                         .flatten()
                 });
             let Some(err) = err else { return json!({}) };
-            let (tool_name, command_family) = tool_event_ctx(tc)
-                .map(|(n, f, _)| (Some(n), f))
-                .unwrap_or((None, None));
             let snip: String = err.chars().take(400).collect();
-            let ev = ResolveEvent {
-                kind: EventKind::ToolResult,
-                text: Some(snip.clone()),
-                tool_name,
-                command_family,
-                error_code: Some(snip),
-                ..Default::default()
-            };
+            let mut ev = make_event(EventKind::ToolResult, Some(snip.clone()));
+            ev.error_code = Some(snip);
+            if let Some((n, f, _)) = tool_event_ctx(tc) {
+                (ev.tool_name, ev.command_family) = (Some(n), f);
+            }
             if let Some(b) = backend.resolve_and_pack(sid, &ctx, ev).await.prompt_block {
                 if codex {
                     return inject_json(true, "PostToolUse", b);

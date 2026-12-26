@@ -1,28 +1,15 @@
 //! Unified remote/local backend for `shiyi hook` and `shiyi mcp`.
 
-#[cfg(feature = "local")]
-use std::sync::Arc;
-#[cfg(all(unix, not(feature = "local")))]
-use std::{
-    env, fs,
-    os::unix::{fs::PermissionsExt, process::CommandExt},
-    process::{Command, Stdio},
-    sync::Arc,
-};
-use std::{
-    path::PathBuf,
-    sync::{Mutex, MutexGuard},
-    time::Instant,
-};
-#[cfg(not(feature = "local"))]
-use std::{
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
-};
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
+#[cfg(any(feature = "local", unix))]
+use std::{sync::Arc, time::Instant};
+
+use serde_json::{Value, json};
+use shiyi_proto::{EventKind, ResolveContext, ResolveEvent, redact_secrets};
 
 #[cfg(not(feature = "local"))]
 use reqwest::Client;
-use serde_json::{Value, json};
 #[cfg(feature = "local")]
 use shiyi_engine::{
     MemoryEngine,
@@ -30,29 +17,39 @@ use shiyi_engine::{
     runtime::{dispatch_mcp, open_runtime},
     telemetry::InvocationLogger,
 };
+#[cfg(all(unix, not(feature = "local")))]
+use shiyi_proto::Claim;
 #[cfg(not(feature = "local"))]
 use shiyi_proto::{ContextPlan, TRANSPORT_HEADER, VERSION, VERSION_HEADER};
-use shiyi_proto::{
-    DEFAULT_TOTAL_TOKEN_BUDGET, EventKind, ResolveContext, ResolveEvent, redact_secrets,
+#[cfg(not(feature = "local"))]
+use std::time::Duration;
+#[cfg(all(unix, not(feature = "local")))]
+use std::{
+    env, fs,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
+    process::{Command, Stdio},
 };
 #[cfg(all(unix, not(feature = "local")))]
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
     sync::Notify,
-    time::timeout,
+    time::{interval, timeout},
 };
 #[cfg(not(feature = "local"))]
 use url::{Host, Url};
-use uuid::Uuid;
 
-use crate::{
-    config::ResolvedClientConfig,
-    ledger::{ClientLedgerState, PackedDelivery},
-};
+use crate::config::ResolvedClientConfig;
+use crate::ledger::{ClientLedgerState, PackedDelivery};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(all(unix, not(feature = "local")))]
+fn is_unauth<T>(r: &Result<T, String>) -> bool {
+    r.as_ref()
+        .is_err_and(|e| e.starts_with("remote server returned HTTP 401"))
 }
 
 pub fn rpc_error(id: Option<Value>, code: i64, msg: impl Into<String>) -> Value {
@@ -60,26 +57,8 @@ pub fn rpc_error(id: Option<Value>, code: i64, msg: impl Into<String>) -> Value 
 }
 
 #[cfg(not(feature = "local"))]
-fn is_unauthorized(res: &Result<Option<Value>, String>) -> bool {
-    res.as_ref()
-        .is_err_and(|e| e.starts_with("remote server returned HTTP 401"))
-}
-
-#[cfg(not(feature = "local"))]
-pub fn check_server_version(server_version: Option<&str>, warned: &AtomicBool) -> Option<String> {
-    let srv = server_version?.trim().trim_start_matches('v');
-    let cli = VERSION.trim().trim_start_matches('v');
-    (!srv.is_empty() && srv != cli && !warned.swap(true, Ordering::Relaxed)).then(|| {
-        format!("shiyi warning: client version ({cli}) does not match server version ({srv}); upgrade client or server to match")
-    })
-}
-
-#[cfg(not(feature = "local"))]
 pub fn should_bypass_proxy(base_url: &str) -> bool {
-    let Ok(u) = Url::parse(base_url) else {
-        return false;
-    };
-    match u.host() {
+    Url::parse(base_url).ok().is_some_and(|u| match u.host() {
         Some(Host::Domain("localhost")) => true,
         Some(Host::Ipv4(v4)) => {
             v4.is_loopback()
@@ -88,7 +67,7 @@ pub fn should_bypass_proxy(base_url: &str) -> bool {
         }
         Some(Host::Ipv6(v6)) => v6.is_loopback(),
         _ => false,
-    }
+    })
 }
 
 #[cfg(not(feature = "local"))]
@@ -116,6 +95,9 @@ fn redact_json(val: &mut Value) {
     }
 }
 
+#[cfg(all(unix, not(feature = "local")))]
+type RelayResp = Result<(Option<Value>, Option<String>), String>;
+
 pub struct Backend {
     #[cfg(not(feature = "local"))]
     http: Client,
@@ -126,9 +108,7 @@ pub struct Backend {
     #[cfg(not(feature = "local"))]
     resolve_timeout_ms: u64,
     #[cfg(not(feature = "local"))]
-    version_warned: AtomicBool,
-    #[cfg(all(unix, not(feature = "local")))]
-    long_lived: bool,
+    tool_sync_secs: u64,
     #[cfg(all(unix, not(feature = "local")))]
     pub(crate) spawn_relay: bool,
     #[cfg(feature = "local")]
@@ -143,29 +123,21 @@ impl Backend {
     pub fn open(
         cfg: &ResolvedClientConfig,
         state_dir: PathBuf,
-        long_lived: bool,
+        #[cfg_attr(not(feature = "local"), allow(unused_variables))] long_lived: bool,
     ) -> Result<Self, String> {
         let ledger_path = state_dir.join("ledger.json");
         let ledger = Mutex::new(ClientLedgerState::load(&ledger_path));
         #[cfg(not(feature = "local"))]
         {
-            #[cfg(not(unix))]
-            let _ = long_lived;
-            let url = cfg.url.clone().ok_or_else(|| {
-                String::from(if cfg.local_db_configured {
-                    "remote server URL is not configured (local db_path detected; install the shiyi-local build for standalone SQLite mode)"
-                } else {
-                    "remote server URL is not configured (set url in ~/.config/shiyi/client.json, ~/.config/shiyi/.env, SHIYI_URL, or --url)"
-                })
-            })?;
+            let url = cfg.url.clone().ok_or(
+                "remote server URL is not configured (set url in ~/.config/shiyi/client.json, SHIYI_URL, or --url; install shiyi-local for standalone SQLite mode)",
+            )?;
             Ok(Self {
                 http: build_http(&url)?,
                 url,
                 token: cfg.token.clone(),
                 resolve_timeout_ms: cfg.resolve_timeout_ms.unwrap_or(800),
-                version_warned: AtomicBool::new(false),
-                #[cfg(unix)]
-                long_lived,
+                tool_sync_secs: cfg.tool_sync_secs.unwrap_or(300).max(5),
                 #[cfg(unix)]
                 spawn_relay: false,
                 ledger_path,
@@ -190,13 +162,129 @@ impl Backend {
         }
     }
 
-    #[cfg(not(feature = "local"))]
+    pub async fn resolve_and_pack(
+        &self,
+        session_id: &str,
+        ctx: &ResolveContext,
+        mut event: ResolveEvent,
+    ) -> PackedDelivery {
+        event.text = event.text.take().map(|t| redact_secrets(&t));
+        #[cfg(not(feature = "local"))]
+        {
+            let l = lock(&self.ledger);
+            let fresh = l.tool_rules_fresh(
+                &ctx.scope.namespace,
+                self.tool_sync_secs.saturating_mul(1000),
+            );
+            if event.kind == EventKind::ToolCall && fresh && !l.may_match_tool_call(ctx, &event) {
+                return PackedDelivery::default();
+            }
+            if fresh || (event.kind != EventKind::ToolCall && l.last_change_seq > 0) {
+                event.last_change_seq.get_or_insert(l.last_change_seq);
+            }
+        }
+        #[cfg(feature = "local")]
+        event
+            .last_change_seq
+            .get_or_insert(lock(&self.ledger).last_change_seq);
+        #[cfg(not(feature = "local"))]
+        let res = {
+            let ms = if event.kind == EventKind::Boot {
+                self.resolve_timeout_ms.max(4_000)
+            } else {
+                self.resolve_timeout_ms
+            };
+            self.resolve_remote(ctx, &event, Duration::from_millis(ms))
+                .await
+        };
+        #[cfg(feature = "local")]
+        let res = {
+            let start = Instant::now();
+            let r = self.engine.resolve(ctx, &event);
+            if let Some(logger) = &self.invocations {
+                log_resolve_invocation(logger, "hook", "local-hook", ctx, &event, start, &r);
+            }
+            r.map(|p| (p, None)).map_err(|e| e.to_string())
+        };
+        let mut ledger = lock(&self.ledger);
+        let (plan, server_version, stale) = match res {
+            Ok((plan, ver)) => (plan, ver, false),
+            Err(_) if event.kind == EventKind::Boot => (ledger.cached_boot_plan(), None, true),
+            Err(_) => return PackedDelivery::default(),
+        };
+        let mut packed = ledger.pack_plan(session_id, ctx, event.kind, &plan, stale);
+        packed.server_version = server_version;
+        ledger.save(&self.ledger_path);
+        packed
+    }
+
+    pub async fn handle_rpc(
+        &self,
+        #[cfg_attr(feature = "local", allow(unused_mut))] mut body: Value,
+    ) -> Option<Value> {
+        #[cfg(not(feature = "local"))]
+        {
+            if let Some(args) = body.pointer_mut("/params/arguments") {
+                redact_json(args);
+            }
+            let id = body.get("id").cloned();
+            match self.send_mcp_direct(&body, "mcp", None).await {
+                Ok((val, _)) => {
+                    if matches!(
+                        body.pointer("/params/name").and_then(Value::as_str),
+                        Some("memory_propose" | "memory_lifecycle" | "memory_undo_batch")
+                    ) {
+                        let mut l = ClientLedgerState::load(&self.ledger_path);
+                        l.tool_rules_synced_ms = 0;
+                        l.save(&self.ledger_path);
+                    }
+                    val
+                }
+                Err(e) => {
+                    eprintln!("shiyi mcp: {e}");
+                    id.map(|i| rpc_error(Some(i), -32000, e))
+                }
+            }
+        }
+        #[cfg(feature = "local")]
+        dispatch_mcp(
+            self.engine.clone(),
+            self.invocations.clone(),
+            "mcp",
+            "local-stdio".into(),
+            None,
+            body,
+        )
+        .await
+        .unwrap_or_else(|e| Some(rpc_error(None, -32000, e)))
+    }
+
+    pub fn diagnostics(&self, session_id: &str, push: Option<String>) -> Vec<String> {
+        let mut l = lock(&self.ledger);
+        if let Some(hint) = push {
+            let list = l.pending_diagnostics.entry(session_id.into()).or_default();
+            if list.len() < 4 && !list.contains(&hint) {
+                list.push(hint);
+                l.save(&self.ledger_path);
+            }
+            return Vec::new();
+        }
+        let hints = l.pending_diagnostics.remove(session_id).unwrap_or_default();
+        if !hints.is_empty() {
+            l.save(&self.ledger_path);
+        }
+        hints
+    }
+}
+
+#[cfg(not(feature = "local"))]
+impl Backend {
     async fn send_mcp_direct(
         &self,
         body: &Value,
         transport: &str,
         req_timeout: Option<Duration>,
-    ) -> Result<Option<Value>, String> {
+    ) -> Result<(Option<Value>, Option<String>), String> {
         let mut req = self
             .http
             .post(format!("{}/mcp", self.url))
@@ -229,24 +317,67 @@ impl Backend {
             ),
             _ => return Err(format!("remote server returned HTTP {status}: {trimmed}")),
         };
-        let srv = val
-            .as_ref()
-            .and_then(|v| v.pointer("/result/serverInfo/version")?.as_str());
-        if let Some(w) = check_server_version(ver.as_deref().or(srv), &self.version_warned) {
-            eprintln!("{w}");
-        }
-        Ok(val)
+        Ok((val, ver))
     }
 
-    #[cfg(all(unix, not(feature = "local")))]
-    async fn try_relay(
+    async fn resolve_remote(
         &self,
-        body: &Value,
+        ctx: &ResolveContext,
+        event: &ResolveEvent,
         req_timeout: Duration,
-    ) -> Option<Result<Option<Value>, String>> {
-        if self.long_lived {
-            return None;
+    ) -> Result<(ContextPlan, Option<String>), String> {
+        let rpc = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "memory_resolve", "arguments": { "context": ctx, "event": event } }
+        });
+        let resp = 'send: {
+            #[cfg(unix)]
+            if let Some(r) = self.try_relay(&rpc, req_timeout).await {
+                break 'send r;
+            }
+            self.send_mcp_direct(&rpc, "hook", Some(req_timeout)).await
+        };
+        let (val, ver) = resp?;
+        let val = val.ok_or("empty remote resolve response")?;
+        if let Some(err) = val.get("error") {
+            return Err(err.to_string());
         }
+        if val["result"]["isError"] == true {
+            return Err(val["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("mcp tool error")
+                .into());
+        }
+        let plan = serde_json::from_value(val["result"]["structuredContent"].clone())
+            .map_err(|e| format!("decode memory_resolve: {e}"))?;
+        Ok((plan, ver))
+    }
+}
+
+#[cfg(all(unix, not(feature = "local")))]
+impl Backend {
+    async fn sync_tool_rules_bg(&self, ns: &str) -> Result<(), String> {
+        let mut l = ClientLedgerState::load(&self.ledger_path);
+        let since = (l.tool_rules_ns == ns)
+            .then_some(l.tool_rules_seq)
+            .flatten();
+        let rpc = json!({ "jsonrpc": "2.0", "id": 1, "method": "shiyi/tool_rules", "params": { "namespace": ns, "last_change_seq": since } });
+        let (val, _) = self
+            .send_mcp_direct(&rpc, "hook", Some(Duration::from_secs(5)))
+            .await?;
+        if let Some(res) = val.as_ref().and_then(|v| v.get("result"))
+            && let Some(seq) = res["change_seq"].as_u64()
+        {
+            let rules = res
+                .get("rules")
+                .and_then(|r| serde_json::from_value::<Vec<Claim>>(r.clone()).ok());
+            l.update_tool_rules(ns, seq, rules);
+            l.save(&self.ledger_path);
+        }
+        Ok(())
+    }
+
+    async fn try_relay(&self, body: &Value, req_timeout: Duration) -> Option<RelayResp> {
         let sock = self.ledger_path.with_file_name("relay.sock");
         let Ok(Ok(mut stream)) =
             timeout(Duration::from_millis(50), UnixStream::connect(&sock)).await
@@ -264,170 +395,23 @@ impl Backend {
             }
             return None;
         };
-        let req = (&self.url, VERSION, body, req_timeout.as_millis() as u64);
-        let mut line = serde_json::to_string(&req).ok()?;
+        let mut line =
+            serde_json::to_string(&(&self.url, VERSION, body, req_timeout.as_millis() as u64))
+                .ok()?;
         line.push('\n');
-        let res: Result<Option<Value>, String> =
-            timeout(req_timeout + Duration::from_millis(200), async {
-                stream.write_all(line.as_bytes()).await.ok()?;
-                let mut resp = String::new();
-                (BufReader::new(&mut stream)
-                    .read_line(&mut resp)
-                    .await
-                    .ok()?
-                    > 0)
-                .then(|| serde_json::from_str(resp.trim()).ok())
-                .flatten()
-            })
-            .await
-            .ok()
-            .flatten()?;
-        (!is_unauthorized(&res)).then_some(res)
-    }
-
-    #[cfg(not(feature = "local"))]
-    async fn resolve_remote(
-        &self,
-        ctx: &ResolveContext,
-        event: &ResolveEvent,
-        req_timeout: Duration,
-    ) -> Result<ContextPlan, String> {
-        let rpc = json!({
-            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": { "name": "memory_resolve", "arguments": { "context": ctx, "event": event } }
-        });
-        let resp = 'send: {
-            #[cfg(unix)]
-            if let Some(r) = self.try_relay(&rpc, req_timeout).await {
-                break 'send r;
-            }
-            self.send_mcp_direct(&rpc, "hook", Some(req_timeout)).await
-        };
-        let val = resp?.ok_or("empty remote resolve response")?;
-        if let Some(err) = val.get("error") {
-            return Err(err.to_string());
-        }
-        if val["result"]["isError"] == true {
-            return Err(val["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap_or("mcp tool error")
-                .into());
-        }
-        serde_json::from_value(val["result"]["structuredContent"].clone())
-            .map_err(|e| format!("decode memory_resolve: {e}"))
-    }
-
-    pub async fn resolve_and_pack(
-        &self,
-        session_id: &str,
-        ctx: &ResolveContext,
-        mut event: ResolveEvent,
-    ) -> PackedDelivery {
-        event
-            .last_change_seq
-            .get_or_insert(lock(&self.ledger).last_change_seq);
-        event.text = event.text.take().map(|t| redact_secrets(&t));
-        let budget = ctx.total_token_budget.unwrap_or(DEFAULT_TOTAL_TOKEN_BUDGET);
-        #[cfg(not(feature = "local"))]
-        let res = if event.kind == EventKind::Boot {
-            let total = Duration::from_millis(self.resolve_timeout_ms.max(4_000));
-            let deadline = Instant::now() + total;
-            let first = self.resolve_remote(ctx, &event, total).await;
-            let rem = deadline.saturating_duration_since(Instant::now());
-            if first.is_err() && rem >= Duration::from_secs(1) {
-                self.resolve_remote(ctx, &event, rem).await
-            } else {
-                first
-            }
-        } else {
-            self.resolve_remote(ctx, &event, Duration::from_millis(self.resolve_timeout_ms))
+        let res: RelayResp = timeout(req_timeout + Duration::from_millis(200), async {
+            stream.write_all(line.as_bytes()).await.ok()?;
+            let mut resp = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut resp)
                 .await
-        };
-        #[cfg(feature = "local")]
-        let res = {
-            let start = Instant::now();
-            let r = self.engine.resolve(ctx, &event);
-            if let Some(logger) = &self.invocations {
-                log_resolve_invocation(logger, "hook", "local-hook", ctx, &event, start, &r);
-            }
-            r.map_err(|e| e.to_string())
-        };
-        let mut ledger = lock(&self.ledger);
-        let (plan, stale) = match res {
-            Ok(plan) => (plan, false),
-            Err(_) if event.kind == EventKind::Boot => (
-                ledger
-                    .cached_boot_plan(event.event_id.unwrap_or_else(|| Uuid::now_v7().to_string())),
-                true,
-            ),
-            Err(_) => return PackedDelivery::default(),
-        };
-        let packed = ledger.pack_plan(session_id, event.kind, &plan, budget, stale);
-        ledger.save(&self.ledger_path);
-        packed
-    }
-
-    pub async fn handle_rpc(
-        &mut self,
-        #[cfg_attr(feature = "local", allow(unused_mut))] mut body: Value,
-        reload: impl Fn() -> ResolvedClientConfig,
-    ) -> Option<Value> {
-        #[cfg(not(feature = "local"))]
-        {
-            if let Some(args) = body.pointer_mut("/params/arguments") {
-                redact_json(args);
-            }
-            let id = body.get("id").cloned();
-            let mut res = self.send_mcp_direct(&body, "mcp", None).await;
-            if is_unauthorized(&res) {
-                let fresh = reload();
-                if let Some(new_url) = fresh.url
-                    && (new_url != self.url || fresh.token != self.token)
-                    && let Ok(new_http) = build_http(&new_url)
-                {
-                    (self.http, self.url, self.token) = (new_http, new_url, fresh.token);
-                    res = self.send_mcp_direct(&body, "mcp", None).await;
-                }
-            }
-            match res {
-                Ok(val) => val,
-                Err(e) => {
-                    eprintln!("shiyi mcp: {e}");
-                    id.map(|i| rpc_error(Some(i), -32000, e))
-                }
-            }
-        }
-        #[cfg(feature = "local")]
-        {
-            let _ = reload;
-            dispatch_mcp(
-                self.engine.clone(),
-                self.invocations.clone(),
-                "mcp",
-                "local-stdio".into(),
-                None,
-                body,
-            )
-            .await
-            .unwrap_or_else(|e| Some(rpc_error(None, -32000, e)))
-        }
-    }
-
-    pub fn diagnostics(&self, session_id: &str, push: Option<String>) -> Vec<String> {
-        let mut l = lock(&self.ledger);
-        if let Some(hint) = push {
-            let list = l.pending_diagnostics.entry(session_id.into()).or_default();
-            if list.len() < 4 && !list.contains(&hint) {
-                list.push(hint);
-                l.save(&self.ledger_path);
-            }
-            return Vec::new();
-        }
-        let hints = l.pending_diagnostics.remove(session_id).unwrap_or_default();
-        if !hints.is_empty() {
-            l.save(&self.ledger_path);
-        }
-        hints
+                .ok()?;
+            serde_json::from_str(resp.trim()).ok()
+        })
+        .await
+        .ok()
+        .flatten()?;
+        (!is_unauth(&res)).then_some(res)
     }
 }
 
@@ -445,33 +429,34 @@ pub async fn serve_relay(cfg: &ResolvedClientConfig, idle_timeout: Duration) -> 
     let backend = Arc::new(Backend::open(cfg, cfg.state_dir.clone(), true)?);
     let listener = UnixListener::bind(&sock).map_err(|e| e.to_string())?;
     let _ = fs::set_permissions(&sock, fs::Permissions::from_mode(0o600));
-    let warm = backend.clone();
-    tokio::spawn(async move {
-        let _ = warm
-            .http
-            .get(format!("{}/healthz", warm.url))
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await;
-    });
-
-    let stop = Arc::new(Notify::new());
+    let (stop, mut last_active) = (Arc::new(Notify::new()), Instant::now());
+    let mut tick = interval(Duration::from_secs(backend.tool_sync_secs));
     loop {
+        let rem = idle_timeout.saturating_sub(last_active.elapsed());
+        if rem.is_zero() {
+            break;
+        }
         tokio::select! {
             _ = stop.notified() => break,
-            res = timeout(idle_timeout, listener.accept()) => match res {
+            _ = tick.tick() => {
+                let (b, s, ns) = (backend.clone(), stop.clone(), cfg.namespace.clone());
+                tokio::spawn(async move {
+                    if is_unauth(&b.sync_tool_rules_bg(&ns).await) {
+                        s.notify_one();
+                    }
+                });
+            }
+            res = timeout(rem, listener.accept()) => match res {
                 Ok(Ok((mut stream, _))) => {
-                    let (backend, stop) = (backend.clone(), stop.clone());
+                    last_active = Instant::now();
+                    let (b, s) = (backend.clone(), stop.clone());
                     tokio::spawn(async move {
                         let mut line = String::new();
-                        let Ok(Ok(n)) = timeout(Duration::from_secs(2), BufReader::new(&mut stream).read_line(&mut line)).await else { return };
-                        let Ok((req_url, req_ver, body, ms)) = serde_json::from_str::<(String, String, Value, u64)>(line.trim()) else { return };
-                        if n == 0 || req_ver != VERSION || req_url != backend.url {
-                            stop.notify_one();
-                            return;
-                        }
-                        let out = backend.send_mcp_direct(&body, "hook", Some(Duration::from_millis(ms))).await;
-                        if is_unauthorized(&out) { stop.notify_one(); }
+                        let Ok(Ok(_)) = timeout(Duration::from_secs(2), BufReader::new(&mut stream).read_line(&mut line)).await else { return };
+                        let Ok((u, v, body, ms)) = serde_json::from_str::<(String, String, Value, u64)>(line.trim()) else { return };
+                        if v != VERSION || u != b.url { s.notify_one(); return; }
+                        let out = b.send_mcp_direct(&body, "hook", Some(Duration::from_millis(ms))).await;
+                        if is_unauth(&out) { s.notify_one(); }
                         if let Ok(mut enc) = serde_json::to_string(&out) {
                             enc.push('\n');
                             let _ = stream.write_all(enc.as_bytes()).await;

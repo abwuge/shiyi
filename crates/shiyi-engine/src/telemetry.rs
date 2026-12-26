@@ -52,6 +52,28 @@ fn clean_opt(s: Option<&str>) -> Option<String> {
     (!raw.is_empty()).then(|| redact_secrets(raw).chars().take(MAX_TEXT_CHARS).collect())
 }
 
+fn put_opt_cols(
+    v: &mut Value,
+    r: &rusqlite::Row<'_>,
+    cols: &[(&str, usize)],
+) -> rusqlite::Result<()> {
+    for &(k, i) in cols {
+        if let Some(s) = r.get::<_, Option<String>>(i)? {
+            v[k] = s.into();
+        }
+    }
+    Ok(())
+}
+
+fn query_json<P: rusqlite::Params>(
+    conn: &Connection,
+    sql: &str,
+    p: P,
+    map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<Value>,
+) -> rusqlite::Result<Vec<Value>> {
+    conn.prepare_cached(sql)?.query_map(p, map)?.collect()
+}
+
 fn round2(val: f64) -> f64 {
     (val * 100.0).round() / 100.0
 }
@@ -105,11 +127,10 @@ impl InvocationLogger {
 
     pub fn record(&self, rec: InvocationRecord) {
         let keys = serde_json::to_string(&rec.returned_keys).unwrap_or_else(|_| "[]".into());
-        let meta = if rec.meta.is_null() {
-            "{}".into()
-        } else {
-            serde_json::to_string(&rec.meta).unwrap_or_else(|_| "{}".into())
-        };
+        let meta = (!rec.meta.is_null())
+            .then(|| serde_json::to_string(&rec.meta).ok())
+            .flatten()
+            .unwrap_or_else(|| "{}".into());
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = conn.execute(
             "INSERT INTO invocation_logs (
@@ -156,9 +177,7 @@ impl InvocationLogger {
         deleted
             + conn
                 .execute(
-                    "DELETE FROM invocation_logs WHERE id NOT IN (
-                        SELECT id FROM invocation_logs ORDER BY id DESC LIMIT ?1
-                     )",
+                    "DELETE FROM invocation_logs WHERE id NOT IN (SELECT id FROM invocation_logs ORDER BY id DESC LIMIT ?1)",
                     params![DEFAULT_MAX_ROWS as i64],
                 )
                 .unwrap_or(0)
@@ -167,55 +186,40 @@ impl InvocationLogger {
     pub fn list(&self, q: &InvocationQuery) -> Result<Vec<Value>, String> {
         let limit = q.limit.unwrap_or(50).clamp(1, 500) as i64;
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        (|| -> rusqlite::Result<Vec<Value>> {
-            let mut stmt = conn.prepare_cached(
-                "SELECT id, ts_ms, transport, operation, caller_id, namespace, project, agent,
-                        event_kind, tool_name, query_text, status_code, ok, error_message,
-                        latency_ms, result_count, returned_keys, meta_json
-                 FROM invocation_logs
-                 WHERE (?1 IS NULL OR ts_ms >= ?1) AND (?2 IS NULL OR operation = ?2)
-                   AND (?3 IS NULL OR transport = ?3) AND (?4 IS NULL OR project = ?4)
-                   AND (?5 IS NULL OR event_kind = ?5) AND (?6 = 0 OR ok = 0)
-                 ORDER BY ts_ms DESC, id DESC LIMIT ?7",
-            )?;
-            stmt.query_map(
-                params![
-                    q.since_ms,
-                    q.operation.as_deref(),
-                    q.transport.as_deref(),
-                    q.project.as_deref(),
-                    q.event_kind.as_deref(),
-                    i64::from(q.only_errors),
-                    limit
-                ],
-                |r| {
-                    let mut v = json!({
-                        "id": r.get::<_, i64>(0)?,
-                        "ts_ms": r.get::<_, i64>(1)?,
-                        "transport": r.get::<_, String>(2)?,
-                        "operation": r.get::<_, String>(3)?,
-                        "caller_id": r.get::<_, String>(4)?,
-                        "namespace": r.get::<_, String>(5)?,
-                        "status_code": r.get::<_, i64>(11)? as u16,
-                        "ok": r.get::<_, i64>(12)? != 0,
-                        "latency_ms": r.get::<_, i64>(14)?.max(0) as u64,
-                        "result_count": r.get::<_, i64>(15)?.max(0) as usize,
-                        "returned_keys": serde_json::from_str::<Value>(&r.get::<_, String>(16)?).unwrap_or_else(|_| json!([])),
-                        "meta": serde_json::from_str::<Value>(&r.get::<_, String>(17)?).unwrap_or_else(|_| json!({})),
-                    });
-                    for (k, i) in [
-                        ("project", 6), ("agent", 7), ("event_kind", 8),
-                        ("tool_name", 9), ("query_text", 10), ("error_message", 13),
-                    ] {
-                        if let Some(s) = r.get::<_, Option<String>>(i)? {
-                            v[k] = s.into();
-                        }
-                    }
-                    Ok(v)
-                },
-            )?
-            .collect()
-        })()
+        query_json(
+            &conn,
+            "SELECT id, ts_ms, transport, operation, caller_id, namespace, project, agent,
+                    event_kind, tool_name, query_text, status_code, ok, error_message,
+                    latency_ms, result_count, returned_keys, meta_json
+             FROM invocation_logs
+             WHERE (?1 IS NULL OR ts_ms >= ?1) AND (?2 IS NULL OR operation = ?2)
+               AND (?3 IS NULL OR transport = ?3) AND (?4 IS NULL OR project = ?4)
+               AND (?5 IS NULL OR event_kind = ?5) AND (?6 = 0 OR ok = 0)
+             ORDER BY ts_ms DESC, id DESC LIMIT ?7",
+            params![
+                q.since_ms,
+                q.operation.as_deref(),
+                q.transport.as_deref(),
+                q.project.as_deref(),
+                q.event_kind.as_deref(),
+                i64::from(q.only_errors),
+                limit
+            ],
+            |r| {
+                let mut v = json!({
+                    "id": r.get::<_, i64>(0)?, "ts_ms": r.get::<_, i64>(1)?,
+                    "transport": r.get::<_, String>(2)?, "operation": r.get::<_, String>(3)?,
+                    "caller_id": r.get::<_, String>(4)?, "namespace": r.get::<_, String>(5)?,
+                    "status_code": r.get::<_, i64>(11)? as u16, "ok": r.get::<_, i64>(12)? != 0,
+                    "latency_ms": r.get::<_, i64>(14)?.max(0) as u64,
+                    "result_count": r.get::<_, i64>(15)?.max(0) as usize,
+                    "returned_keys": serde_json::from_str::<Value>(&r.get::<_, String>(16)?).unwrap_or_else(|_| json!([])),
+                    "meta": serde_json::from_str::<Value>(&r.get::<_, String>(17)?).unwrap_or_else(|_| json!({})),
+                });
+                put_opt_cols(&mut v, r, &[("project", 6), ("agent", 7), ("event_kind", 8), ("tool_name", 9), ("query_text", 10), ("error_message", 13)])?;
+                Ok(v)
+            },
+        )
         .map_err(|e| e.to_string())
     }
 
@@ -236,88 +240,61 @@ impl InvocationLogger {
             let p95_offset = (((total as f64) * 0.95).ceil() as i64).saturating_sub(1).max(0);
             let p95: u64 = conn
                 .query_row(
-                    "SELECT latency_ms FROM invocation_logs WHERE ts_ms >= ?1
-                     ORDER BY latency_ms ASC LIMIT 1 OFFSET ?2",
+                    "SELECT latency_ms FROM invocation_logs WHERE ts_ms >= ?1 ORDER BY latency_ms ASC LIMIT 1 OFFSET ?2",
                     params![window_since, p95_offset],
                     |r| Ok(r.get::<_, i64>(0)?.max(0) as u64),
                 )
                 .unwrap_or(0);
-            let by_op: Vec<Value> = conn
-                .prepare_cached(
-                    "SELECT transport, operation, COUNT(*) AS cnt,
-                            SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END),
-                            AVG(latency_ms), AVG(result_count)
-                     FROM invocation_logs WHERE ts_ms >= ?1
-                     GROUP BY transport, operation ORDER BY cnt DESC, operation ASC",
-                )?
-                .query_map(params![window_since], |r| {
+            let by_op = query_json(
+                &conn,
+                "SELECT transport, operation, COUNT(*) AS cnt, SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END), AVG(latency_ms), AVG(result_count) FROM invocation_logs WHERE ts_ms >= ?1 GROUP BY transport, operation ORDER BY cnt DESC, operation ASC",
+                params![window_since],
+                |r| {
                     Ok(json!({
-                        "transport": r.get::<_, String>(0)?,
-                        "operation": r.get::<_, String>(1)?,
-                        "count": r.get::<_, u64>(2)?,
-                        "errors": r.get::<_, u64>(3)?,
-                        "avg_latency_ms": round2(r.get(4)?),
-                        "avg_results": round2(r.get(5)?),
+                        "transport": r.get::<_, String>(0)?, "operation": r.get::<_, String>(1)?,
+                        "count": r.get::<_, u64>(2)?, "errors": r.get::<_, u64>(3)?,
+                        "avg_latency_ms": round2(r.get(4)?), "avg_results": round2(r.get(5)?),
                     }))
-                })?
-                .collect::<rusqlite::Result<_>>()?;
-            let by_ev: Vec<Value> = conn
-                .prepare_cached(
-                    "SELECT event_kind, COUNT(*) AS cnt,
-                            SUM(CASE WHEN ok = 1 AND result_count = 0 THEN 1 ELSE 0 END),
-                            AVG(result_count), AVG(latency_ms)
-                     FROM invocation_logs
-                     WHERE ts_ms >= ?1 AND operation = 'memory_resolve' AND event_kind IS NOT NULL
-                     GROUP BY event_kind ORDER BY cnt DESC",
-                )?
-                .query_map(params![window_since], |r| {
+                },
+            )?;
+            let by_ev = query_json(
+                &conn,
+                "SELECT event_kind, COUNT(*) AS cnt, SUM(CASE WHEN ok = 1 AND result_count = 0 THEN 1 ELSE 0 END), AVG(result_count), AVG(latency_ms) FROM invocation_logs WHERE ts_ms >= ?1 AND operation = 'memory_resolve' AND event_kind IS NOT NULL GROUP BY event_kind ORDER BY cnt DESC",
+                params![window_since],
+                |r| {
                     Ok(json!({
-                        "event_kind": r.get::<_, String>(0)?,
-                        "count": r.get::<_, u64>(1)?,
-                        "zero_results": r.get::<_, u64>(2)?,
-                        "avg_results": round2(r.get(3)?),
+                        "event_kind": r.get::<_, String>(0)?, "count": r.get::<_, u64>(1)?,
+                        "zero_results": r.get::<_, u64>(2)?, "avg_results": round2(r.get(3)?),
                         "avg_latency_ms": round2(r.get(4)?),
                     }))
-                })?
-                .collect::<rusqlite::Result<_>>()?;
-            let recent_errors: Vec<Value> = conn
-                .prepare_cached(
-                    "SELECT ts_ms, transport, operation, caller_id, status_code, error_message, query_text
-                     FROM invocation_logs WHERE ts_ms >= ?1 AND ok = 0
-                     ORDER BY ts_ms DESC, id DESC LIMIT 20",
-                )?
-                .query_map(params![window_since], |r| {
+                },
+            )?;
+            let recent_errors = query_json(
+                &conn,
+                "SELECT ts_ms, transport, operation, caller_id, status_code, error_message, query_text FROM invocation_logs WHERE ts_ms >= ?1 AND ok = 0 ORDER BY ts_ms DESC, id DESC LIMIT 20",
+                params![window_since],
+                |r| {
                     let mut v = json!({
-                        "ts_ms": r.get::<_, i64>(0)?,
-                        "transport": r.get::<_, String>(1)?,
-                        "operation": r.get::<_, String>(2)?,
-                        "caller_id": r.get::<_, String>(3)?,
+                        "ts_ms": r.get::<_, i64>(0)?, "transport": r.get::<_, String>(1)?,
+                        "operation": r.get::<_, String>(2)?, "caller_id": r.get::<_, String>(3)?,
                         "status_code": r.get::<_, i64>(4)? as u16,
                     });
-                    if let Some(s) = r.get::<_, Option<String>>(5)? {
-                        v["error_message"] = s.into();
-                    }
-                    if let Some(s) = r.get::<_, Option<String>>(6)? {
-                        v["query_text"] = s.into();
-                    }
+                    put_opt_cols(&mut v, r, &[("error_message", 5), ("query_text", 6)])?;
                     Ok(v)
-                })?
-                .collect::<rusqlite::Result<_>>()?;
+                },
+            )?;
             let mut claim_acc: BTreeMap<String, [u64; 4]> = BTreeMap::new();
             let mut kstmt = conn.prepare_cached(
-                "SELECT operation, returned_keys FROM invocation_logs
-                 WHERE ts_ms >= ?1 AND returned_keys != '[]'",
+                "SELECT operation, returned_keys FROM invocation_logs WHERE ts_ms >= ?1 AND returned_keys != '[]'",
             )?;
             let mut krows = kstmt.query(params![window_since])?;
             while let Some(r) = krows.next()? {
                 let (op, raw): (String, String) = (r.get(0)?, r.get(1)?);
-                if let Ok(keys) = serde_json::from_str::<Vec<String>>(&raw) {
-                    for key in keys {
-                        let c = claim_acc.entry(key).or_default();
-                        c[0] += 1;
-                        c[1] += u64::from(op == "memory_resolve");
-                        c[2] += u64::from(op == "memory_search");
-                        c[3] += u64::from(op == "memory_get");
+                for key in serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default() {
+                    let c = claim_acc.entry(key).or_default();
+                    c[0] += 1;
+                    for (i, name) in [(1, "memory_resolve"), (2, "memory_search"), (3, "memory_get")] {
+                        c[i] += u64::from(op == name);
                     }
                 }
             }

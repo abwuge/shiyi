@@ -11,6 +11,10 @@ use crate::{
     text::{cosine_i8_pair, now_ms},
 };
 
+fn ord_pair(a: String, b: String) -> (String, String) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
 fn finding(c: &Claim, tok: Option<usize>, detail: Option<String>) -> AuditFinding {
     AuditFinding {
         id: c.id.clone(),
@@ -50,11 +54,8 @@ pub fn audit_memory(engine: &MemoryEngine, opts: &AuditOptions) -> Result<AuditR
         let claims = query_claims(conn, &sql, params![ns, opts.project, prefix])?;
         let linked: BTreeSet<_> = conn
             .prepare_cached("SELECT src_id, dst_id FROM claim_edges WHERE relation IN ('duplicate_of','supersedes')")?
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .into_iter()
-            .map(|(a, b)| if a <= b { (a, b) } else { (b, a) })
-            .collect();
+            .query_map([], |r| Ok(ord_pair(r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
         let vecs: BTreeMap<String, Vec<u8>> = conn
             .prepare_cached("SELECT e.claim_id, e.vec_i8 FROM claim_embeddings e JOIN claims c ON c.id = e.claim_id WHERE c.namespace = ?1 AND c.status = 'active'")?
             .query_map(params![ns], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -139,12 +140,7 @@ fn find_similar_pairs(
     let mut pairs = Vec::new();
     for (i, a) in scan.iter().enumerate() {
         for b in &scan[(i + 1)..] {
-            let pair = if a.id <= b.id {
-                (a.id.clone(), b.id.clone())
-            } else {
-                (b.id.clone(), a.id.clone())
-            };
-            if linked.contains(&pair) {
+            if linked.contains(&ord_pair(a.id.clone(), b.id.clone())) {
                 continue;
             }
             let (similarity, reason) = if a.title.eq_ignore_ascii_case(&b.title) {

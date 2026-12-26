@@ -119,20 +119,15 @@ impl OpenAiEmbedder {
             1
         };
         for attempt in 0..max_attempts {
-            let (http, url, key, bytes) = (
-                self.http.clone(),
-                self.cfg.url.clone(),
-                self.cfg.api_key.clone(),
-                payload.clone(),
-            );
-            let res = self.runtime.block_on(async move {
+            let res = self.runtime.block_on(async {
                 let err = |msg: String| (None, CoreError::Validation(msg));
-                let resp = http
-                    .post(&url)
-                    .bearer_auth(&key)
+                let resp = self
+                    .http
+                    .post(&self.cfg.url)
+                    .bearer_auth(&self.cfg.api_key)
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
                     .timeout(timeout)
-                    .body(bytes)
+                    .body(payload.clone())
                     .send()
                     .await
                     .map_err(|e| err(format!("embedding http error: {e}")))?;
@@ -193,11 +188,15 @@ impl Embedder for OpenAiEmbedder {
         if key.is_empty() {
             return Ok(Vec::new());
         }
-        let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(hit) = cache.map.get(key) {
+        if let Some(hit) = self
+            .cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map
+            .get(key)
+        {
             return Ok(hit.clone());
         }
-        drop(cache);
         let vec = self
             .fetch_embeddings(
                 &[key.into()],
@@ -207,7 +206,7 @@ impl Embedder for OpenAiEmbedder {
             .pop()
             .ok_or_else(|| CoreError::Validation("empty embedding response".into()))?;
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if !cache.map.contains_key(key) {
+        if cache.map.insert(key.into(), vec.clone()).is_none() {
             if cache.order.len() >= CACHE_CAPACITY
                 && let Some(oldest) = cache.order.pop_front()
             {
@@ -215,7 +214,6 @@ impl Embedder for OpenAiEmbedder {
             }
             cache.order.push_back(key.into());
         }
-        cache.map.insert(key.into(), vec.clone());
         Ok(vec)
     }
 

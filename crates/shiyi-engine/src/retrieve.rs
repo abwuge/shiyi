@@ -93,12 +93,16 @@ pub fn query_claims<P: Params>(conn: &Connection, sql: &str, p: P) -> Result<Vec
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+pub fn query_claim_opt<P: Params>(conn: &Connection, sql: &str, p: P) -> Result<Option<Claim>> {
+    Ok(conn
+        .prepare_cached(sql)?
+        .query_row(p, row_to_claim)
+        .optional()?)
+}
+
 pub fn load_claim_by_id(conn: &Connection, id: &str) -> Result<Option<Claim>> {
     let sql = format!("SELECT {CLAIM_SELECT_COLS} FROM claims WHERE id = ?1");
-    Ok(conn
-        .prepare_cached(&sql)?
-        .query_row(params![id], row_to_claim)
-        .optional()?)
+    query_claim_opt(conn, &sql, params![id])
 }
 
 fn any_eq_ci(list: &[String], val: Option<&str>) -> bool {
@@ -306,6 +310,33 @@ pub fn scan_embedding_scores(
     Ok((scores, median))
 }
 
+fn non_boot_claims(
+    conn: &Connection,
+    namespace: &str,
+    project: Option<&str>,
+) -> Result<Vec<Claim>> {
+    let sql = format!(
+        "SELECT {CLAIM_SELECT_COLS} FROM claims WHERE namespace = ?1 AND status = 'active' AND always_boot = 0 AND (?2 IS NULL OR scope_project IS NULL OR scope_project = ?2) ORDER BY priority ASC, updated_at_ms DESC LIMIT 200"
+    );
+    query_claims(conn, &sql, params![namespace, project])
+}
+
+pub fn is_tool_call_claim(c: &Conditions) -> bool {
+    (c.event_kinds.contains(&EventKind::ToolCall)
+        || !c.tools.is_empty()
+        || !c.command_families.is_empty())
+        && (c.event_kinds.is_empty() || c.event_kinds.contains(&EventKind::ToolCall))
+}
+
+pub fn active_tool_call_claims(conn: &Connection, namespace: &str) -> Result<Vec<Claim>> {
+    let mut rules: Vec<Claim> = non_boot_claims(conn, namespace, None)?
+        .into_iter()
+        .filter(|c| is_tool_call_claim(&c.conditions))
+        .collect();
+    rules.iter_mut().for_each(|c| c.body.clear());
+    Ok(rules)
+}
+
 fn has_specific_conditions(c: &Conditions) -> bool {
     !c.event_kinds.is_empty()
         || !c.path_globs.is_empty()
@@ -355,18 +386,13 @@ pub fn resolve_plan(
         }
     }
 
-    let cond_sql = format!(
-        "SELECT {CLAIM_SELECT_COLS} FROM claims WHERE namespace = ?1 AND status = 'active' AND always_boot = 0 AND (scope_project IS NULL OR scope_project = ?2) ORDER BY priority ASC, updated_at_ms DESC LIMIT 200"
-    );
     let (mut cands, mut cand_ids) = (Vec::new(), BTreeSet::new());
-    for claim in query_claims(conn, &cond_sql, params![ns, ctx.scope.project.as_deref()])? {
+    for claim in non_boot_claims(conn, ns, ctx.scope.project.as_deref())? {
         let c = &claim.conditions;
         let tool_bound = !c.tools.is_empty() || !c.command_families.is_empty();
         if seen_ids.contains(&claim.id)
             || !has_specific_conditions(c)
-            || (event.kind == EventKind::ToolCall
-                && !c.event_kinds.contains(&EventKind::ToolCall)
-                && !tool_bound)
+            || (event.kind == EventKind::ToolCall && !is_tool_call_claim(c))
             || (event.kind == EventKind::ToolResult
                 && !c.event_kinds.contains(&EventKind::ToolResult)
                 && c.error_codes.is_empty()
@@ -543,6 +569,9 @@ pub fn resolve_plan(
             suggestions.push(item);
         }
     }
+    let tool_rules = (event.last_change_seq != Some(change_seq))
+        .then(|| active_tool_call_claims(conn, ns))
+        .transpose()?;
     Ok(ContextPlan {
         event_id,
         change_seq,
@@ -550,6 +579,7 @@ pub fn resolve_plan(
         suggestions,
         invalidations,
         actions,
+        tool_rules,
     })
 }
 

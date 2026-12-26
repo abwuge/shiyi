@@ -14,8 +14,9 @@ use axum::{
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use shiyi_engine::{
-    MemoryEngine, TRANSPORT_HEADER, VERSION, VERSION_HEADER,
+    DEFAULT_NAMESPACE, MemoryEngine, TRANSPORT_HEADER, VERSION, VERSION_HEADER,
     embed::EmbeddingConfig,
+    retrieve::{active_tool_call_claims, current_change_seq},
     runtime::{dispatch_mcp, open_runtime},
     telemetry::InvocationLogger,
 };
@@ -201,6 +202,39 @@ async fn mcp_post(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
+    if body.get("method").and_then(Value::as_str) == Some("shiyi/tool_rules") {
+        let id = body.get("id").cloned().unwrap_or(Value::Null);
+        let ns = body
+            .pointer("/params/namespace")
+            .and_then(Value::as_str)
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or(DEFAULT_NAMESPACE)
+            .to_string();
+        let since = body
+            .pointer("/params/last_change_seq")
+            .and_then(Value::as_u64);
+        let engine = s.engine.clone();
+        return match tokio::task::spawn_blocking(move || {
+            engine.with_reader(|conn| {
+                let seq = current_change_seq(conn, &ns)?;
+                let rules = (since != Some(seq))
+                    .then(|| active_tool_call_claims(conn, &ns))
+                    .transpose()?;
+                Ok(match rules {
+                    Some(r) => json!({ "change_seq": seq, "rules": r }),
+                    None => json!({ "change_seq": seq }),
+                })
+            })
+        })
+        .await
+        {
+            Ok(Ok(res)) => {
+                Json(json!({ "jsonrpc": "2.0", "id": id, "result": res })).into_response()
+            }
+            Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        };
+    }
     let transport = match headers.get(TRANSPORT_HEADER).and_then(|v| v.to_str().ok()) {
         Some("hook") => "hook",
         _ => "mcp",

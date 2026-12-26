@@ -14,8 +14,7 @@ pub async fn serve_stdio_io<F: Fn(&str) -> Option<String>, R: BufRead, W: Write>
     mut writer: W,
 ) -> Result<(), String> {
     let cfg = resolve_client_config_with(&overrides, &env_get);
-    let mut backend = Backend::open(&cfg, cfg.state_dir.clone(), true)?;
-
+    let backend = Backend::open(&cfg, cfg.state_dir.clone(), true)?;
     let mut line = String::new();
     while reader
         .read_line(&mut line)
@@ -26,11 +25,7 @@ pub async fn serve_stdio_io<F: Fn(&str) -> Option<String>, R: BufRead, W: Write>
         if !trimmed.is_empty() {
             let resp = match serde_json::from_str::<Value>(trimmed) {
                 Err(e) => Some(rpc_error(None, -32700, format!("parse error: {e}"))),
-                Ok(body) => {
-                    backend
-                        .handle_rpc(body, || resolve_client_config_with(&overrides, &env_get))
-                        .await
-                }
+                Ok(body) => backend.handle_rpc(body).await,
             };
             if let Some(r) = resp {
                 writeln!(writer, "{r}").map_err(|e| format!("write stdout: {e}"))?;
