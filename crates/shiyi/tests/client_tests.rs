@@ -1,6 +1,6 @@
 #![cfg(feature = "local")]
 
-use shiyi::{backend::Backend, config::ResolvedClientConfig};
+use shiyi::{backend::Backend, config::ResolvedClientConfig, ledger::ClientLedgerState};
 use shiyi_engine::{
     ActorRole, BatchProposalRequest, ClaimDraft, ClaimKind, Conditions, DirectiveLevel, EventKind,
     MemoryEngine, ProposalInput, ProposalOp, ResolveContext, ResolveEvent, Scope, SourceKind,
@@ -11,8 +11,8 @@ use tempfile::tempdir;
 async fn client_ledger_deduplicates_sessions_and_enforces_token_budget() {
     let dir = tempdir().unwrap();
     let db_path = dir.path().join("shiyi.db");
-    let batch = MemoryEngine::open(&db_path)
-        .unwrap()
+    let engine = MemoryEngine::open(&db_path).unwrap();
+    let batch = engine
         .submit_batch(&BatchProposalRequest {
             namespace: "default".into(),
             actor_role: ActorRole::User,
@@ -101,5 +101,41 @@ async fn client_ledger_deduplicates_sessions_and_enforces_token_budget() {
             },
         )
         .await;
-    assert_eq!(tight.truncated_ids, vec![claim_id]);
+    assert_eq!(tight.delivered_ids, vec![claim_id]);
+    assert!(tight.truncated_ids.is_empty());
+
+    let mut plan = engine
+        .resolve(
+            &ctx,
+            &ResolveEvent {
+                kind: EventKind::Boot,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut dynamic = plan.required[0].clone();
+    dynamic.is_boot = false;
+    dynamic.claim_id = "dynamic".into();
+    plan.required[0].cue = "Long standing policy. ".repeat(300);
+    plan.required[0].estimated_tokens = 1660;
+    plan.suggestions.push(dynamic);
+    let mut ledger = ClientLedgerState::default();
+    let mixed = ledger.pack_plan("mixed", &ctx, EventKind::Boot, &plan, false);
+    assert_eq!(mixed.delivered_ids.len(), 2);
+    assert!(mixed.prompt_block.unwrap().contains(&plan.required[0].cue));
+    let limited = ledger.pack_plan("limited", &tight_ctx, EventKind::Boot, &plan, false);
+    assert_eq!(limited.truncated_ids, ["dynamic"]);
+    let mut repeated = plan.clone();
+    repeated.required[0].is_boot = false;
+    ledger.pack_plan("mixed", &ctx, EventKind::UserMessage, &repeated, false);
+    let cached = ledger.cached_boot_plan();
+    let offline = ledger.pack_plan("offline", &tight_ctx, EventKind::Boot, &cached, true);
+    assert_eq!(offline.delivered_ids, tight.delivered_ids);
+    let capped = ResolveContext {
+        l0_token_budget: Some(1500),
+        ..ctx
+    };
+    let offline = ledger.pack_plan("capped", &capped, EventKind::Boot, &cached, true);
+    assert!(offline.delivered_ids.is_empty());
+    assert_eq!(offline.truncated_ids, tight.delivered_ids);
 }

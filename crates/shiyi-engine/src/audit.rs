@@ -6,7 +6,7 @@ use rusqlite::params;
 
 use crate::{
     AuditFinding, AuditOptions, AuditReport, AuditSummary, Claim, ClaimKind, ClaimStatus,
-    DEFAULT_L0_TOKEN_BUDGET, DEFAULT_NAMESPACE, MemoryEngine, Result, SimilarPair, estimate_tokens,
+    DEFAULT_NAMESPACE, MemoryEngine, Result, SimilarPair, estimate_tokens,
     retrieve::{CLAIM_SELECT_COLS, query_claims},
     text::{cosine_i8_pair, now_ms},
 };
@@ -120,7 +120,7 @@ pub fn audit_memory(engine: &MemoryEngine, opts: &AuditOptions) -> Result<AuditR
             namespace: ns.into(),
             summary: AuditSummary {
                 active_claims: active.len(), archived_claims: archived, conflicted_claims: conflicted.len(),
-                always_boot_claims: boot.len(), boot_tokens_used: boot_tokens, boot_token_budget: DEFAULT_L0_TOKEN_BUDGET,
+                always_boot_claims: boot.len(), boot_tokens_used: boot_tokens, boot_token_budget: None,
                 embeddings_indexed: indexed, embeddings_missing: active.len().saturating_sub(indexed),
             },
             boot_claims: boot, malformed_keys: malformed, weak_cues: weak, bloated_claims: bloated,

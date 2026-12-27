@@ -4,9 +4,8 @@ use rusqlite::{Connection, OptionalExtension, Params, params};
 
 use crate::{
     Claim, ClaimKind, ClaimStatus, Conditions, ContextAction, ContextPlan, CoreExplainEntry,
-    CoreExplainReport, DEFAULT_L0_TOKEN_BUDGET, DEFAULT_TOTAL_TOKEN_BUDGET, DirectiveLevel,
-    EventKind, InvalidationEntry, MAX_L0_TOKEN_BUDGET, PlannedItem, ResolveContext, ResolveEvent,
-    Result, Scope, SourceKind, estimate_tokens,
+    CoreExplainReport, DEFAULT_TOTAL_TOKEN_BUDGET, DirectiveLevel, EventKind, InvalidationEntry,
+    PlannedItem, ResolveContext, ResolveEvent, Result, Scope, SourceKind, estimate_tokens,
     text::{build_fts_query, cosine_i8, extract_search_tokens, glob_match, now_ms},
 };
 
@@ -351,24 +350,24 @@ pub fn resolve_plan(
         .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
     let (change_seq, invalidations) =
         fetch_changes_since(conn, ns, event.last_change_seq.unwrap_or(0), 128)?;
-    let l0_budget = ctx
-        .l0_token_budget
-        .unwrap_or(DEFAULT_L0_TOKEN_BUDGET)
-        .min(MAX_L0_TOKEN_BUDGET);
     let total_budget = ctx.total_token_budget.unwrap_or(DEFAULT_TOTAL_TOKEN_BUDGET);
     let max_items = ctx.max_items.unwrap_or(8);
-    let (mut actions, mut required, mut suggestions, mut used_tokens) =
-        (Vec::new(), Vec::new(), Vec::new(), 0usize);
+    let (mut actions, mut required, mut suggestions) = (Vec::new(), Vec::new(), Vec::new());
 
     if event.kind == EventKind::Boot {
         let sql = format!(
-            "SELECT {CLAIM_SELECT_COLS} FROM claims WHERE namespace = ?1 AND status = 'active' AND always_boot = 1 ORDER BY priority ASC, id ASC LIMIT 64"
+            "SELECT {CLAIM_SELECT_COLS} FROM claims WHERE namespace = ?1 AND status = 'active' AND always_boot = 1 ORDER BY priority ASC, id ASC"
         );
+        let mut boot_tokens = 0;
         for claim in query_claims(conn, &sql, params![ns])? {
             let (ok, reasons, _) = evaluate_claim_match(&claim, ctx, event, now);
             let est = estimate_tokens(&claim.title) + estimate_tokens(&claim.cue) + 8;
-            if ok && used_tokens + est <= l0_budget {
-                used_tokens += est;
+            if ok
+                && ctx
+                    .l0_token_budget
+                    .is_none_or(|limit| boot_tokens + est <= limit)
+            {
+                boot_tokens += est;
                 let cue = claim.cue.clone();
                 required.push(planned(claim, cue, true, false, 1.0, est, reasons));
             }
@@ -532,8 +531,10 @@ pub fn resolve_plan(
             .then_with(|| b.1.total_cmp(&a.1))
             .then_with(|| a.0.id.cmp(&b.0.id))
     });
+    let boot_count = required.len();
+    let mut used_tokens = 0;
     for (claim, score, reasons, is_req) in cands {
-        if required.len() + suggestions.len() >= max_items {
+        if required.len() - boot_count + suggestions.len() >= max_items {
             break;
         }
         let is_diag =

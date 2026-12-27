@@ -110,6 +110,14 @@ Clients with command-based lifecycle hooks (`SessionStart`, `PreInvocation` / `U
 
 Both `shiyi hook` and `shiyi mcp` share the same Shiyi client config (`client.json` / env vars) and work against either a remote `shiyid` server or a local embedded SQLite database. In remote mode, `SessionStart` uses at least a 4 s timeout budget and surfaces any client/server version mismatch directly to the agent. Active `tool_call` rule triggers are synced to `state/ledger.json` on resolve/write events and periodically (`tool_sync_secs` / `SHIYI_TOOL_SYNC_SECS`, default `300`) by the short-idle local Unix-socket relay (`state/relay.sock`, which also reuses HTTP/2 connections), so `PreToolUse` pre-filters locally and only hits the origin when a trigger matches or the cache needs refresh.
 
+### Checking recall
+
+For rules with both `always_boot` and `keywords`, startup ignores the keyword requirement and honors scope and other conditions. By default, Shiyi includes every matching L0 rule. Set `context.l0_token_budget` to limit estimated startup tokens in priority order. The engine and client apply `total_token_budget` and `max_items` only to dynamic recall. If startup skips the rule, a matching prompt can still retrieve it. The client suppresses repeat delivery of the same revision within a session.
+
+`memory_audit` reports estimated L0 usage in `boot_tokens_used`. The default `boot_token_budget` is `null`.
+
+If startup context is missing, check hook trust and call `memory_resolve` with a `boot` event in the original scope. For a prompt, `memory_explain` reports whether the server selected each candidate before client deduplication and truncation.
+
 ## Trust and Lifecycle Boundaries
 
 - **Provenance**: `untrusted_repo < autonomous_extract < authorized_maintainer < user_explicit`.

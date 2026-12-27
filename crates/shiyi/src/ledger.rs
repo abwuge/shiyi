@@ -85,12 +85,11 @@ impl ClientLedgerState {
         plan: &ContextPlan,
         stale_cache: bool,
     ) -> PackedDelivery {
-        let budget = ctx.total_token_budget.unwrap_or(DEFAULT_TOTAL_TOKEN_BUDGET);
+        let mut dynamic = ctx.total_token_budget.unwrap_or(DEFAULT_TOTAL_TOKEN_BUDGET);
+        let mut boot = ctx.l0_token_budget.unwrap_or(usize::MAX);
         for inv in &plan.invalidations {
-            if matches!(
-                inv.kind.as_str(),
-                "archived" | "revoked" | "purged" | "superseded"
-            ) {
+            let cached = self.cached_items.get(&inv.claim_id);
+            if cached.is_some_and(|item| item.rev < inv.rev) {
                 self.cached_items.remove(&inv.claim_id);
             }
             for d in self.sessions.values_mut() {
@@ -107,14 +106,17 @@ impl ClientLedgerState {
             );
         }
         let delivered = self.sessions.entry(session_id.into()).or_default();
-        let (mut lines, mut delivered_ids, mut truncated_ids, mut used) =
-            (Vec::new(), Vec::new(), Vec::new(), 0usize);
+        let (mut lines, mut delivered_ids, mut truncated_ids) =
+            (Vec::new(), Vec::new(), Vec::new());
         for item in plan.required.iter().chain(&plan.suggestions) {
-            self.cached_items
-                .insert(item.claim_id.clone(), item.clone());
+            if item.is_boot && !stale_cache {
+                self.cached_items
+                    .insert(item.claim_id.clone(), item.clone());
+            }
+            let mandatory = item.directive_level == DirectiveLevel::MandatoryBlock;
             let re_remind = event_kind == EventKind::ToolCall
                 || (event_kind == EventKind::ToolResult && item.is_diagnostic)
-                || item.directive_level == DirectiveLevel::MandatoryBlock;
+                || mandatory;
             if delivered.get(&item.claim_id) == Some(&item.rev) && !re_remind {
                 continue;
             }
@@ -125,12 +127,16 @@ impl ClientLedgerState {
                 item.title,
                 item.cue
             );
-            let est = estimate_tokens(&line) + 2;
-            if used + est > budget && item.directive_level != DirectiveLevel::MandatoryBlock {
+            let (remaining, est) = if item.is_boot {
+                (&mut boot, item.estimated_tokens)
+            } else {
+                (&mut dynamic, estimate_tokens(&line) + 2)
+            };
+            if est > *remaining && !mandatory {
                 truncated_ids.push(item.claim_id.clone());
                 continue;
             }
-            used += est;
+            *remaining = remaining.saturating_sub(est);
             delivered.insert(item.claim_id.clone(), item.rev);
             delivered_ids.push(item.claim_id.clone());
             lines.push(line);
@@ -157,16 +163,10 @@ impl ClientLedgerState {
     }
 
     pub fn cached_boot_plan(&self) -> ContextPlan {
-        let mut required: Vec<_> = self
-            .cached_items
-            .values()
-            .filter(|i| i.is_boot)
-            .cloned()
-            .collect();
-        required.sort_by(|a, b| a.claim_id.cmp(&b.claim_id));
+        let boot = self.cached_items.values().filter(|item| item.is_boot);
         ContextPlan {
             change_seq: self.last_change_seq,
-            required,
+            required: boot.cloned().collect(),
             ..Default::default()
         }
     }

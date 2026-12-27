@@ -66,6 +66,7 @@ fn audit_flags_hygiene_signals_and_embeds_english_organize_skill() {
     assert_eq!(report.summary.active_claims, 4);
     assert_eq!(report.summary.always_boot_claims, 1);
     assert!(report.summary.boot_tokens_used > 0);
+    assert_eq!(report.summary.boot_token_budget, None);
     assert_eq!(report.malformed_keys.len(), 1);
     assert_eq!(
         report.malformed_keys[0].key,

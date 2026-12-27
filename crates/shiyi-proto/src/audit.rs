@@ -19,7 +19,7 @@ pub struct AuditSummary {
     pub conflicted_claims: usize,
     pub always_boot_claims: usize,
     pub boot_tokens_used: usize,
-    pub boot_token_budget: usize,
+    pub boot_token_budget: Option<usize>,
     pub embeddings_indexed: usize,
     pub embeddings_missing: usize,
 }

@@ -22,9 +22,9 @@
             },
             "active_paths": { "type": "array", "items": { "type": "string" } },
             "environment": { "type": "string" },
-            "l0_token_budget": { "type": "integer", "minimum": 1 },
-            "total_token_budget": { "type": "integer", "minimum": 1 },
-            "max_items": { "type": "integer", "minimum": 1 }
+            "l0_token_budget": { "type": "integer", "minimum": 1, "description": "Optional startup token limit. Omit for unlimited L0 recall." },
+            "total_token_budget": { "type": "integer", "minimum": 1, "description": "Dynamic recall token limit, excluding L0." },
+            "max_items": { "type": "integer", "minimum": 1, "description": "Maximum dynamic items, excluding L0." }
           }
         },
         "event": {
@@ -259,9 +259,9 @@
             },
             "active_paths": { "type": "array", "items": { "type": "string" } },
             "environment": { "type": "string" },
-            "l0_token_budget": { "type": "integer", "minimum": 1 },
-            "total_token_budget": { "type": "integer", "minimum": 1 },
-            "max_items": { "type": "integer", "minimum": 1 }
+            "l0_token_budget": { "type": "integer", "minimum": 1, "description": "Optional startup token limit. Omit for unlimited L0 recall." },
+            "total_token_budget": { "type": "integer", "minimum": 1, "description": "Dynamic recall token limit, excluding L0." },
+            "max_items": { "type": "integer", "minimum": 1, "description": "Maximum dynamic items, excluding L0." }
           }
         }
       }
@@ -305,7 +305,7 @@
   },
   {
     "name": "memory_audit",
-    "description": "Run deterministic memory health diagnostics (L0 boot budget, malformed keys, weak cues, bloated claims, near-duplicate embeddings, stale episodes, relative dates) and optionally return the built-in consolidation skill guide.",
+    "description": "Run deterministic memory health diagnostics (L0 token usage, malformed keys, weak cues, bloated claims, near-duplicate embeddings, stale episodes, relative dates) and optionally return the built-in consolidation skill guide.",
     "inputSchema": {
       "type": "object",
       "properties": {

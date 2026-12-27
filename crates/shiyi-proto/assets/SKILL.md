@@ -38,7 +38,7 @@ Evaluate candidates along both axes:
 - **Node decomposition**: Split a bloated claim (> ~800 tokens) only when it mixes unrelated triggers, scopes, or decisions whose cues cannot cleanly cover both parts. Each resulting claim must be self-contained on cold start.
 - **Scope, triggers, and links**:
   - Set `scope.project` on project-only claims so they do not bleed into unrelated workspaces. Name hosts explicitly and never generalize the current session host.
-  - Keep `always_boot: true` strictly bounded to universal invariants within the L0 token budget.
+  - Reserve `always_boot: true` for standing rules needed at startup. Review estimated L0 usage with `memory_audit`.
   - Use `conditions` (`keywords`, `tools`, `command_families`, `error_codes`, `path_globs`) for precise L1 activation, and use `op: "link"` to record explicit relations (`related_to`, `supersedes`, `conflicts_with`).
 - **Temporary episode hygiene**: Store short-lived runs, worktrees, or handoffs as `kind: "episode"` (`always_boot: false`) with capture date, live verification step, and exit condition (plus `valid_until_ms` when natural). Archive once verified complete and durable conclusions are saved elsewhere. **Never** delete unresolved work or unverified temporary handoffs purely on age or inability to verify, and never modify live files, worktrees, or running processes during memory cleanup.
 

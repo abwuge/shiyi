@@ -597,3 +597,49 @@ fn boot_keywords_recover_skipped_rules_and_explain_respects_selection() {
     assert!(!report.entries[0].would_select);
     assert!(!report.entries[0].missed_reasons.is_empty());
 }
+
+#[test]
+fn startup_limits_are_explicit_and_independent_of_dynamic_recall() {
+    let engine = MemoryEngine::open_in_memory().unwrap();
+    let proposals = (0..=65)
+        .map(|index| {
+            let mut draft = mk_draft(
+                Some(&format!("rules/start-{index}")),
+                None,
+                ClaimKind::Rule,
+                SourceKind::UserExplicit,
+                &format!("Startup rule {index}"),
+                "Verify the active workspace before making changes.",
+            );
+            if index == 65 {
+                draft.conditions.event_kinds.push(EventKind::Boot);
+            } else {
+                draft.conditions.always_boot = true;
+            }
+            mk_prop(ProposalOp::Create { draft }, "startup policy")
+        })
+        .collect();
+    engine
+        .submit_batch(&mk_batch(ActorRole::User, "user", proposals))
+        .unwrap();
+    let boot = ResolveEvent {
+        kind: EventKind::Boot,
+        ..Default::default()
+    };
+    let mut ctx = ResolveContext {
+        max_items: Some(1),
+        ..Default::default()
+    };
+    let plan = engine.resolve(&ctx, &boot).unwrap();
+    assert_eq!(plan.required.len(), 66);
+    let rules = &plan.required[..65];
+    assert!(rules.iter().all(|i| i.is_boot));
+    assert!(!plan.required[65].is_boot);
+    let budget: usize = rules[..64].iter().map(|i| i.estimated_tokens).sum();
+    assert!(budget > 1200);
+    ctx.l0_token_budget = Some(budget);
+    ctx.total_token_budget = Some(1);
+    let limited = engine.resolve(&ctx, &boot).unwrap();
+    assert_eq!(limited.required.len(), 64);
+    assert!(limited.required.iter().all(|i| i.is_boot));
+}

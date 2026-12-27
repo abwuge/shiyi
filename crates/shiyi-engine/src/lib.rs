@@ -15,8 +15,6 @@ use thiserror::Error;
 pub use shiyi_proto::*;
 pub use store::MemoryEngine;
 
-pub const DEFAULT_L0_TOKEN_BUDGET: usize = 600;
-pub const MAX_L0_TOKEN_BUDGET: usize = 1200;
 pub const DEFAULT_UNDO_RETENTION_DAYS: u64 = 30;
 
 #[derive(Debug, Error)]
