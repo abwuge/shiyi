@@ -282,6 +282,85 @@ function Configure-Codex {
     }
 }
 
+function Test-CodexHooks {
+    param([string]$Codex, [string]$ShiyiBin)
+    $server = [System.Diagnostics.Process]::new()
+    $start = $server.StartInfo
+    $start.FileName = $Codex
+    $start.Arguments = 'app-server'
+    if ($Codex -like '*.cmd') {
+        $start.FileName = $env:ComSpec
+        $start.Arguments = "/d /s /c `"`"$Codex`" app-server`""
+    }
+    $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = $Utf8NoBom
+    [void]$server.Start()
+    try {
+        $server.BeginErrorReadLine()
+        $server.StandardInput.WriteLine(@'
+{"id":1,"method":"initialize","params":{"clientInfo":{"name":"shiyi","version":"1"},"capabilities":{"experimentalApi":true}}}
+{"method":"initialized","params":{}}
+{"id":2,"method":"hooks/list","params":{"cwds":[]}}
+'@)
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while ($timer.ElapsedMilliseconds -lt 10000) {
+            $line = $server.StandardOutput.ReadLineAsync()
+            if (-not $line.Wait(10000 - [int]$timer.ElapsedMilliseconds) -or $null -eq $line.Result) { break }
+            $reply = $line.Result | ConvertFrom-Json
+            if ($reply.id -ne 2) { continue }
+            if ($reply.error) { break }
+            $hooks = $reply.result.data[0].hooks
+            foreach ($event in 'SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse') {
+                $command = "`"$ShiyiBin`" hook --host codex $event"
+                if (-not ($hooks | Where-Object {
+                    $_.eventName -eq $event -and $_.command -eq $command -and
+                    $_.enabled -and $_.trustStatus -in 'trusted', 'managed'
+                })) { return $false }
+            }
+            return $true
+        }
+    } finally {
+        $server.StandardInput.Close()
+        if (-not $server.WaitForExit(1000)) { $server.Kill() }
+        $server.Dispose()
+    }
+}
+
+function Confirm-CodexHooks {
+    param([string]$ShiyiBin)
+    $codex = Get-Command codex -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $codex) {
+        Write-Warning 'Codex CLI not found. Review Shiyi hooks in Settings > Hooks.'
+        return
+    }
+    try {
+        $ready = Test-CodexHooks -Codex $codex.Source -ShiyiBin $ShiyiBin
+    } catch { $ready = $null }
+    if ($ready) {
+        Write-Host 'All four Shiyi hooks are enabled and trusted in Codex.'
+        return
+    }
+    if ($null -eq $ready) {
+        Write-Warning 'Could not verify Shiyi hooks with Codex.'
+    } else {
+        Write-Warning 'Some Shiyi hooks are missing, disabled or untrusted.'
+    }
+    if ($env:CI -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+        Write-Host 'Review Shiyi hooks with /hooks in Codex or Settings > Hooks.'
+        return
+    }
+    try {
+        $answer = Read-Host 'Open the Codex hook review menu now? [Y/n]'
+        if ($answer -in '', 'y', 'yes') {
+            Write-Host 'If the review menu does not appear at startup, type /hooks.'
+            & $codex.Source
+        }
+    } catch { Write-Warning 'Could not open Codex. Run /hooks in Codex to review.' }
+}
+
 function Update-InstalledClients {
     param([string]$ShiyiBin)
     if (-not (Test-Path $ShiyiBin)) { return }
@@ -597,6 +676,9 @@ try {
 
     if ($clientBinUpdated) {
         Record-InstalledVersion -Ver $tagVer
+    }
+    if ($hopDepth -eq 0 -and ($Client -ne 'antigravity' -or $clientBinUpdated) -and (Test-CodexInstalled)) {
+        Confirm-CodexHooks -ShiyiBin $shiyiBin
     }
 } finally {
     if (Test-Path $tmpDir) {
