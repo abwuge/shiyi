@@ -549,3 +549,51 @@ fn resolve_suppresses_body_only_cjk_noise_and_non_diagnostic_tool_results() {
     assert!(err_plan.required.is_empty());
     assert!(err_plan.suggestions.is_empty());
 }
+
+#[test]
+fn boot_keywords_recover_skipped_rules_and_explain_respects_selection() {
+    let engine = MemoryEngine::open_in_memory().unwrap();
+    let mut draft = mk_draft(
+        Some("preferences/config-edits"),
+        Some("infra"),
+        ClaimKind::Preference,
+        SourceKind::UserExplicit,
+        "Configuration edits",
+        "Edit in place without backup files.",
+    );
+    draft.conditions.always_boot = true;
+    draft.conditions.keywords = vec!["backup".into(), "snapshot".into()];
+    engine
+        .submit_batch(&mk_batch(
+            ActorRole::User,
+            "user",
+            vec![mk_prop(ProposalOp::Create { draft }, "standing preference")],
+        ))
+        .unwrap();
+    let mut ctx = ResolveContext::default();
+    let boot = ResolveEvent {
+        kind: EventKind::Boot,
+        ..Default::default()
+    };
+    assert!(engine.resolve(&ctx, &boot).unwrap().required.is_empty());
+    ctx.scope.project = Some("infra".into());
+    let plan = engine.resolve(&ctx, &boot).unwrap();
+    assert_eq!(plan.required.len(), 1);
+    assert!(plan.required[0].is_boot);
+    ctx.l0_token_budget = Some(1);
+    let skipped = engine.resolve(&ctx, &boot).unwrap();
+    assert!(skipped.required.is_empty() && skipped.suggestions.is_empty());
+    let prompt = ResolveEvent {
+        text: Some("snapshot".into()),
+        ..Default::default()
+    };
+    let found = engine.resolve(&ctx, &prompt).unwrap();
+    assert_eq!(found.required.len(), 1);
+    assert!(!found.required[0].is_boot);
+    assert!(engine.explain("snapshot", &ctx).unwrap().entries[0].would_select);
+    assert!(!engine.explain("Configuration", &ctx).unwrap().entries[0].would_select);
+    ctx.total_token_budget = Some(1);
+    let report = engine.explain("backup", &ctx).unwrap();
+    assert!(!report.entries[0].would_select);
+    assert!(!report.entries[0].missed_reasons.is_empty());
+}

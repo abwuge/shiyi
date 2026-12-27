@@ -37,7 +37,7 @@ fn seed_hook_claims(db: &Path, block_tool: &str) {
     let req: BatchProposalRequest = serde_json::from_value(json!({
         "namespace": "default", "actor_role": "user", "actor_id": "hxwu",
         "proposals": [
-            { "reason": "seed", "op": { "op": "create", "draft": { "key": "shiyi/boot", "scope": { "project": "shiyi" }, "kind": "rule", "source_kind": "user_explicit", "priority": 5, "title": "MITNC license", "cue": "Use MITNC-1.0 for this repository.", "conditions": { "always_boot": true } }}},
+            { "reason": "seed", "op": { "op": "create", "draft": { "key": "shiyi/boot", "scope": { "project": "shiyi" }, "kind": "rule", "source_kind": "user_explicit", "priority": 5, "title": "MITNC license", "cue": "Use MITNC-1.0 for this repository.", "conditions": { "always_boot": true, "keywords": ["license"] } }}},
             { "reason": "seed", "op": { "op": "create", "draft": { "key": "shiyi/no-rm", "scope": { "project": "shiyi" }, "kind": "rule", "source_kind": "user_explicit", "directive_level": "mandatory_block", "priority": 1, "title": "Block rm -rf", "cue": "Never execute rm -rf /.", "conditions": { "event_kinds": ["tool_call"], "tools": [block_tool], "keywords": ["rm -rf /"] } }}},
             { "reason": "seed", "op": { "op": "create", "draft": { "key": "sqlite/busy-lock", "scope": { "project": "shiyi" }, "kind": "troubleshooting", "source_kind": "autonomous_extract", "priority": 20, "title": "SQLITE_BUSY check", "cue": "Check whether another process holds a WAL write lock.", "conditions": { "event_kinds": ["tool_result"], "error_codes": ["SQLITE_BUSY"] } }}}
         ]
@@ -147,6 +147,16 @@ fn codex_hooks_emit_hook_specific_output_for_boot_prompt_block_and_error() {
         .as_str()
         .unwrap();
     assert!(codex_boot.contains("# Shiyi Memory Guidelines") && codex_boot.contains("MITNC-1.0"));
+
+    for (sid, expected) in [("codex-sess-1", false), ("no-boot", true)] {
+        let prompt = run_hook(
+            &db,
+            &["--host", "codex"],
+            "UserPromptSubmit",
+            &json!({"session_id":sid, "cwd":"/tmp/shiyi", "prompt":"license"}),
+        );
+        assert_eq!(prompt.to_string().contains("MITNC-1.0"), expected);
+    }
 
     let empty_boot = run_hook(
         &dir.path().join("empty.db"),

@@ -218,7 +218,9 @@ pub fn evaluate_claim_match(
             .any(|p| c.path_globs.iter().any(|g| glob_match(g, p)));
         rec(hit, "path_glob_match".into(), "path_glob_mismatch".into());
     }
-    if !c.keywords.is_empty() {
+    if c.always_boot && event.kind == EventKind::Boot {
+        matched.push("always_boot".into());
+    } else if !c.keywords.is_empty() {
         let hay = event.text.as_deref().unwrap_or("").to_ascii_lowercase();
         match c
             .keywords
@@ -228,9 +230,6 @@ pub fn evaluate_claim_match(
             Some(kw) => matched.push(format!("keyword={kw}")),
             None => missed.push("keyword_mismatch".into()),
         }
-    }
-    if c.always_boot && event.kind == EventKind::Boot {
-        matched.push("always_boot".into());
     }
     (missed.is_empty(), matched, missed)
 }
@@ -310,13 +309,15 @@ pub fn scan_embedding_scores(
     Ok((scores, median))
 }
 
-fn non_boot_claims(
+fn conditional_claims(
     conn: &Connection,
     namespace: &str,
     project: Option<&str>,
 ) -> Result<Vec<Claim>> {
     let sql = format!(
-        "SELECT {CLAIM_SELECT_COLS} FROM claims WHERE namespace = ?1 AND status = 'active' AND always_boot = 0 AND (?2 IS NULL OR scope_project IS NULL OR scope_project = ?2) ORDER BY priority ASC, updated_at_ms DESC LIMIT 200"
+        "SELECT {CLAIM_SELECT_COLS} FROM claims WHERE namespace = ?1 AND status = 'active' AND (?2 IS NULL OR scope_project IS NULL OR scope_project = ?2)
+         AND (always_boot = 0 OR json_array_length(conditions_json, '$.keywords') > 0)
+         ORDER BY priority ASC, updated_at_ms DESC LIMIT 200"
     );
     query_claims(conn, &sql, params![namespace, project])
 }
@@ -329,22 +330,12 @@ pub fn is_tool_call_claim(c: &Conditions) -> bool {
 }
 
 pub fn active_tool_call_claims(conn: &Connection, namespace: &str) -> Result<Vec<Claim>> {
-    let mut rules: Vec<Claim> = non_boot_claims(conn, namespace, None)?
+    let mut rules: Vec<Claim> = conditional_claims(conn, namespace, None)?
         .into_iter()
         .filter(|c| is_tool_call_claim(&c.conditions))
         .collect();
     rules.iter_mut().for_each(|c| c.body.clear());
     Ok(rules)
-}
-
-fn has_specific_conditions(c: &Conditions) -> bool {
-    !c.event_kinds.is_empty()
-        || !c.path_globs.is_empty()
-        || !c.tools.is_empty()
-        || !c.command_families.is_empty()
-        || !c.error_codes.is_empty()
-        || !c.environments.is_empty()
-        || !c.keywords.is_empty()
 }
 
 pub fn resolve_plan(
@@ -366,20 +357,18 @@ pub fn resolve_plan(
         .min(MAX_L0_TOKEN_BUDGET);
     let total_budget = ctx.total_token_budget.unwrap_or(DEFAULT_TOTAL_TOKEN_BUDGET);
     let max_items = ctx.max_items.unwrap_or(8);
-    let (mut actions, mut required, mut suggestions, mut seen_ids, mut used_tokens) =
-        (Vec::new(), Vec::new(), Vec::new(), BTreeSet::new(), 0usize);
+    let (mut actions, mut required, mut suggestions, mut used_tokens) =
+        (Vec::new(), Vec::new(), Vec::new(), 0usize);
 
     if event.kind == EventKind::Boot {
         let sql = format!(
             "SELECT {CLAIM_SELECT_COLS} FROM claims WHERE namespace = ?1 AND status = 'active' AND always_boot = 1 ORDER BY priority ASC, id ASC LIMIT 64"
         );
-        let mut l0_used = 0usize;
         for claim in query_claims(conn, &sql, params![ns])? {
             let (ok, reasons, _) = evaluate_claim_match(&claim, ctx, event, now);
             let est = estimate_tokens(&claim.title) + estimate_tokens(&claim.cue) + 8;
-            if ok && l0_used + est <= l0_budget {
-                (l0_used, used_tokens) = (l0_used + est, used_tokens + est);
-                seen_ids.insert(claim.id.clone());
+            if ok && used_tokens + est <= l0_budget {
+                used_tokens += est;
                 let cue = claim.cue.clone();
                 required.push(planned(claim, cue, true, false, 1.0, est, reasons));
             }
@@ -387,11 +376,11 @@ pub fn resolve_plan(
     }
 
     let (mut cands, mut cand_ids) = (Vec::new(), BTreeSet::new());
-    for claim in non_boot_claims(conn, ns, ctx.scope.project.as_deref())? {
+    for claim in conditional_claims(conn, ns, ctx.scope.project.as_deref())? {
         let c = &claim.conditions;
         let tool_bound = !c.tools.is_empty() || !c.command_families.is_empty();
-        if seen_ids.contains(&claim.id)
-            || !has_specific_conditions(c)
+        if *c == Conditions::default()
+            || (event.kind == EventKind::Boot && c.always_boot)
             || (event.kind == EventKind::ToolCall && !is_tool_call_claim(c))
             || (event.kind == EventKind::ToolResult
                 && !c.event_kinds.contains(&EventKind::ToolResult)
@@ -439,8 +428,7 @@ pub fn resolve_plan(
                      tag: String,
                      ids: &mut BTreeSet<String>,
                      out: &mut Vec<(Claim, f32, Vec<String>, bool)>| {
-        if seen_ids.contains(&claim.id)
-            || ids.contains(&claim.id)
+        if ids.contains(&claim.id)
             || (event.kind == EventKind::ToolResult && claim.kind != ClaimKind::Troubleshooting)
         {
             return false;
@@ -594,39 +582,58 @@ pub fn explain_query(
     conn: &Connection,
     query: &str,
     ctx: &ResolveContext,
+    query_vec: Option<(&str, &[f32])>,
 ) -> Result<CoreExplainReport> {
     let (now, ns) = (now_ms(), &ctx.scope.namespace);
-    let change_seq = current_change_seq(conn, ns)?;
     let ev = ResolveEvent {
         text: Some(query.into()),
         ..ResolveEvent::default()
     };
-    let (mut claims, mut seen) = (Vec::new(), BTreeSet::new());
+    let mut claims = Vec::new();
     if let Some(fts) = build_fts_query(query, 12) {
         let sql = format!(
             "SELECT {CLAIM_SELECT_C} FROM claims_fts JOIN claims c ON c.rowid = claims_fts.rowid WHERE claims_fts MATCH ?1 AND c.namespace = ?2 AND (c.scope_project IS NULL OR c.scope_project = ?3) LIMIT 25"
         );
-        claims.extend(
-            query_claims(conn, &sql, params![&fts, ns, ctx.scope.project.as_deref()])?
-                .into_iter()
-                .filter(|c| seen.insert(c.id.clone())),
-        );
+        claims.extend(query_claims(
+            conn,
+            &sql,
+            params![&fts, ns, ctx.scope.project.as_deref()],
+        )?);
     }
     if claims.len() < 10 && !query.trim().is_empty() {
         let like = format!("%{}%", query.trim());
         let sql = format!(
             "SELECT {CLAIM_SELECT_COLS} FROM claims WHERE namespace = ?1 AND (scope_project IS NULL OR scope_project = ?2) AND (key LIKE ?3 OR title LIKE ?3 OR cue LIKE ?3) ORDER BY updated_at_ms DESC LIMIT 15"
         );
-        claims.extend(
-            query_claims(conn, &sql, params![ns, ctx.scope.project.as_deref(), &like])?
-                .into_iter()
-                .filter(|c| seen.insert(c.id.clone())),
-        );
+        claims.extend(query_claims(
+            conn,
+            &sql,
+            params![ns, ctx.scope.project.as_deref(), &like],
+        )?);
+    }
+    let plan = resolve_plan(conn, ctx, &ev, query_vec)?;
+    let selected: BTreeSet<_> = plan
+        .required
+        .iter()
+        .chain(&plan.suggestions)
+        .map(|item| &item.claim_id)
+        .collect();
+    for id in &selected {
+        if !claims.iter().any(|c| &c.id == *id)
+            && let Some(claim) = load_claim_by_id(conn, id)?
+        {
+            claims.push(claim);
+        }
     }
     let mut entries = Vec::with_capacity(claims.len());
-    for claim in claims {
-        let (would_select, matched_reasons, missed_reasons) =
+    let mut seen = BTreeSet::new();
+    for claim in claims.into_iter().filter(|c| seen.insert(c.id.clone())) {
+        let (eligible, matched_reasons, mut missed_reasons) =
             evaluate_claim_match(&claim, ctx, &ev, now);
+        let would_select = selected.contains(&claim.id);
+        if eligible && !would_select {
+            missed_reasons.push("not_in_resolve_plan".into());
+        }
         let relations = load_claim_relations(conn, &claim.id)?;
         entries.push(CoreExplainEntry {
             claim,
@@ -638,7 +645,7 @@ pub fn explain_query(
     }
     Ok(CoreExplainReport {
         query: query.into(),
-        change_seq,
+        change_seq: plan.change_seq,
         entries,
     })
 }

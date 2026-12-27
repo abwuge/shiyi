@@ -94,18 +94,14 @@ impl MemoryEngine {
         let query_vec = (!matches!(event.kind, EventKind::Boot | EventKind::ToolCall))
             .then(|| event.text.as_deref().and_then(|t| self.embed_query(t)))
             .flatten();
-        self.with_reader(|conn| {
-            resolve_plan(
-                conn,
-                ctx,
-                event,
-                query_vec.as_ref().map(|(m, v)| (m.as_str(), v.as_slice())),
-            )
-        })
+        let query_vec = query_vec.as_ref().map(|(m, v)| (m.as_str(), v.as_slice()));
+        self.with_reader(|conn| resolve_plan(conn, ctx, event, query_vec))
     }
 
     pub fn explain(&self, query: &str, ctx: &ResolveContext) -> Result<CoreExplainReport> {
-        self.with_reader(|conn| explain_query(conn, query, ctx))
+        let vector = self.embed_query(query);
+        let query_vec = vector.as_ref().map(|(m, v)| (m.as_str(), v.as_slice()));
+        self.with_reader(|conn| explain_query(conn, query, ctx, query_vec))
     }
 
     pub fn search(

@@ -8,3 +8,4 @@ Shiyi long-term memory MCP server.
 - Valid `actor_role`: user, agent, organizer. Valid `source_kind`: user_explicit, authorized_maintainer, autonomous_extract, untrusted_repo.
 - Organize or audit memory via `memory_audit` (returns health diagnostics + consolidation playbook), then apply one reversible `memory_propose(actor_role="organizer")` batch.
 - Inspect invocation telemetry and hit/error statistics with `memory_invocations(mode="stats"|"recent")`.
+- If startup context is missing, call `memory_resolve` with a `boot` event in the current scope to recover standing rules.
