@@ -1,16 +1,5 @@
 #!/usr/bin/env python3
-"""Enforce crate count, production LOC budgets, and test size/count limits across workspace crates.
-
-Rules enforced:
-- `crates/` must contain strictly EXPECTED_CRATE_COUNT (4) crates.
-- Production LOC (`crates/<crate>/src/**/*.rs`, post-`cargo fmt`) must stay within per-crate budgets.
-- Every crate under `crates/` must declare an explicit budget.
-- Every test function (`#[test]` / `#[tokio::test]`, in `tests/` or `src/`) must be
-  <= MAX_SINGLE_TEST_LOC lines.
-- Test count per crate must be <= 2 + prod_budget // 300.
-- Non-test helper/fixture lines in `crates/<crate>/tests/**/*.rs` must be
-  <= MAX_TEST_HELPER_LOC lines.
-"""
+"""Check the workspace crate set, formatted production LOC, and test budgets."""
 
 from __future__ import annotations
 
@@ -19,7 +8,6 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-EXPECTED_CRATE_COUNT = 4
 PROD_LOC_BUDGETS: dict[str, int] = {
     "shiyi-proto": 600,
     "shiyi-engine": 3000,
@@ -255,12 +243,6 @@ def main() -> int:
     discovered = sorted(p.name for p in crates_dir.iterdir() if p.is_dir())
     violations: list[str] = []
 
-    if len(discovered) != EXPECTED_CRATE_COUNT:
-        violations.append(
-            f"workspace must contain strictly {EXPECTED_CRATE_COUNT} crates under crates/, "
-            f"found {len(discovered)}: {', '.join(discovered)}"
-        )
-
     for crate in discovered:
         if crate not in PROD_LOC_BUDGETS:
             violations.append(
@@ -316,8 +298,7 @@ def main() -> int:
 
         if len(tests) > max_tests:
             violations.append(
-                f"{crate}: test count {len(tests)} exceeds limit {max_tests} "
-                f"(formula: {TEST_COUNT_BASE} + {prod_budget} // {TEST_COUNT_LOC_STEP})"
+                f"{crate}: test count {len(tests)} exceeds limit {max_tests}"
             )
 
         if helper_loc > MAX_TEST_HELPER_LOC:

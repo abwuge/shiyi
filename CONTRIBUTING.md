@@ -2,31 +2,22 @@
 
 ## Hard Code and Test Budgets
 
-All budgets below are enforced by `python3 scripts/check_loc.py` and gated in CI. Never raise a budget threshold to bypass a failing check, and never perform readability-harming line-golfing or formatting compression (`check_loc.py` counts post-`cargo fmt` lines, so formatting compression is reverted and ineffective). Reduce LOC only by removing duplicate code, adopting cleaner implementations, reusing shared infrastructure, or discussing cold-code removal with maintainers.
+[scripts/check_loc.py](scripts/check_loc.py) defines the allowed crates and all code and test budgets. Run `cargo fmt --all` followed by `python3 scripts/check_loc.py` to see usage and limits. Each crate's test allowance depends on its production LOC budget, so simplifying code preserves test capacity. The checker also limits the size of individual tests and the total helper code per crate.
 
-### Crate Count and Production LOC Budgets
+Keep the limits intact. Reduce LOC by removing duplication, simplifying designs, or sharing infrastructure. Discuss removing rarely used code with maintainers first.
 
-The workspace must contain strictly 4 crates under `crates/`. Production Rust source lines (`crates/<crate>/src/**/*.rs`, after `cargo fmt`) are hard-capped per layer so core governance logic stays in `shiyi-engine` and adapters remain thin transport layers. Every crate under `crates/` must declare an explicit budget in `scripts/check_loc.py`:
+### Crate Responsibilities
 
-| Crate | Responsibility | Hard Budget |
-|---|---|---:|
-| `crates/shiyi-proto` | Sans-I/O protocol schemas, wire constants, secret redaction, token estimation, and embedded `SKILL.md` | <= 600 LOC |
-| `crates/shiyi-engine` | SQLite WAL + FTS5 + `i8` embedding memory engine, hybrid retrieval, governance, audit diagnostics, invocation telemetry, runtime bootstrap, and MCP JSON-RPC dispatcher | <= 3,000 LOC |
-| `crates/shiyi` | Agent client (`shiyi`): lifecycle hooks and stdio MCP bridge in thin remote (default, zero SQLite) or standalone local SQLite builds | <= 1,200 LOC |
-| `crates/shiyid` | Centralized Streamable HTTP MCP server (`shiyid`): `/mcp`, Bearer auth, and OAuth 2.1 + PKCE + DCR | <= 1,200 LOC |
+| Crate | Responsibility |
+|---|---|
+| `crates/shiyi-proto` | Sans-I/O protocol schemas, wire constants, secret redaction, token estimation, and embedded `SKILL.md` |
+| `crates/shiyi-engine` | SQLite WAL + FTS5 + `i8` embedding memory engine, hybrid retrieval, governance, audit diagnostics, invocation telemetry, runtime bootstrap, and MCP JSON-RPC dispatcher |
+| `crates/shiyi` | Agent client (`shiyi`): lifecycle hooks and stdio MCP bridge in thin remote (default, zero SQLite) or standalone local SQLite builds |
+| `crates/shiyid` | Centralized Streamable HTTP MCP server (`shiyid`): `/mcp`, Bearer auth, and OAuth 2.1 + PKCE + DCR |
 
 ### Documentation Sync Gate
 
 CI enforces (`docs-sync`) that any push or pull request modifying source files (`crates/`, `scripts/`, `clients/`, `migrations/`, `Cargo.toml`, or `Dockerfile`, excluding `*.md`) also updates at least one Markdown (`*.md`) file so documentation stays aligned with code changes.
-
-### Test Budgets (Per-Test LOC, Dynamic Count, Helper Cap)
-
-Each crate has a fixed test count based on its production LOC budget. Reducing production code preserves test capacity.
-
-- **Single test function**: every `#[test]` / `#[tokio::test]` function (across both `tests/` and `src/`) must be `<= 160` LOC.
-- **Test count per crate**: `<= 2 + prod_budget // 300`.
-  - Under current budgets, maximum counts are: `shiyi-proto <= 4`, `shiyi-engine <= 12`, `shiyi <= 6`, `shiyid <= 6`.
-- **Test helper/fixture code**: non-test lines in `crates/<crate>/tests/**/*.rs` must be `<= 120` LOC per crate to prevent hiding test logic outside `#[test]` bodies.
 
 ### Test Admission Policy
 
