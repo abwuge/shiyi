@@ -56,13 +56,18 @@ fn antigravity_hooks_handle_boot_block_diagnostics_and_noise_suppression() {
     let plugin = dir.path().join(".gemini/config/plugins/shiyi");
     std::fs::create_dir_all(&plugin).unwrap();
     let template = include_str!("../../../clients/antigravity/hooks.json");
-    let bin = env!("CARGO_BIN_EXE_shiyi");
+    let executable = dir
+        .path()
+        .join(format!("shiyi test{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_shiyi"), &executable).unwrap();
+    let bin = executable.to_str().unwrap();
     let quoted = json!(format!("\"{bin}\"")).to_string();
     let installed = template.replace(
         "shiyi hook",
         &format!("{} hook", &quoted[1..quoted.len() - 1]),
     );
-    for (content, expected) in [(template, 1), (installed.as_str(), 0)] {
+    let unquoted = template.replace("shiyi hook", &format!("{} hook", bin.replace('\\', "\\\\")));
+    for (content, expected) in [(template, 1), (&unquoted, 1), (&installed, 0)] {
         std::fs::write(plugin.join("hooks.json"), content).unwrap();
         let out = Command::new(bin)
             .args(["hooks", "check", "--host", "antigravity"])
@@ -120,16 +125,23 @@ fn antigravity_hooks_handle_boot_block_diagnostics_and_noise_suppression() {
         .unwrap();
     assert!(diag_msg.contains("Hypothesis") && diag_msg.contains("WAL write lock"));
 
-    // Wrapper tokens alone are stripped and do not trigger recall; unrelated PostToolUse errors stay silent.
-    assert_eq!(
-        run_hook(
+    for (prompt, recall) in [
+        ("@[license] @[Quote]", false),
+        ("lic@[Quote]ense", true),
+        ("@[Quote] @[license", true),
+    ] {
+        let out = run_hook(
             &db,
             &[],
             "PreInvocation",
-            &json!({ "conversationId": "conv-3", "workspacePaths": ["/tmp/shiyi"], "artifactDirectoryPath": art_s, "invocationNum": 0, "lastUserInput": "@[Quote]" }),
-        ),
-        json!({})
-    );
+            &json!({"conversationId":prompt, "workspacePaths":["/tmp/shiyi"],"invocationNum":0,"lastUserInput":prompt}),
+        );
+        if recall {
+            assert!(out.to_string().contains("MITNC-1.0"), "{prompt}");
+        } else {
+            assert_eq!(out, json!({}), "{prompt}");
+        }
+    }
     assert_eq!(
         run_hook(
             &db,

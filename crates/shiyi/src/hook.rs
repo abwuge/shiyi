@@ -4,7 +4,6 @@ mod codex;
 use std::{env, io, path::Path};
 
 use EventKind::*;
-use regex_lite::Regex;
 use serde_json::{Value, json};
 use shiyi_proto::{ContextAction, EventKind, ResolveContext, ResolveEvent, Scope, VERSION};
 
@@ -64,9 +63,19 @@ struct Request<'a> {
     render: fn(&mut Backend, &Request, Delivery) -> Value,
 }
 
-fn clean_hook_query(text: &str) -> String {
-    let tags = Regex::new(r"@\[[^\]]*\]").unwrap();
-    tags.replace_all(text, "").trim().into()
+fn clean_hook_query(mut rest: &str) -> String {
+    let mut text = String::new();
+    while let Some((prefix, tag)) = rest.split_once("@[")
+        && let Some((_, suffix)) = tag.split_once(']')
+    {
+        text.push_str(prefix);
+        rest = suffix;
+    }
+    if text.is_empty() {
+        return rest.trim().into();
+    }
+    text.push_str(rest);
+    text.trim().into()
 }
 
 type Delivery = Result<Option<String>, String>;
@@ -172,8 +181,10 @@ fn expected(template: &str, key: &str) -> io::Result<Vec<(String, [String; 2])>>
         return Err(io::Error::other("unsupported hook path"));
     }
     let quoted = format!("\"{path}\"");
-    let safe = Regex::new(r"^[a-zA-Z0-9_./:\\-]+$").unwrap();
-    let plain = if safe.is_match(path) { path } else { &quoted };
+    let safe = path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_./:\\-".contains(c));
+    let plain = if safe { path } else { &quoted };
     let template: Value = serde_json::from_str(template)?;
     let mut commands = Vec::new();
     for (event, groups) in template[key].as_object().unwrap() {
