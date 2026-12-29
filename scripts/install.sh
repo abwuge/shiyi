@@ -1006,7 +1006,7 @@ import json, signal, subprocess, sys
 events = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse")
 pending = {event.lower(): f"{sys.argv[1]} hook --host codex {event}" for event in events}
 server = subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True)
 try:
     signal.signal(signal.SIGALRM, lambda *_: sys.exit(2))
     signal.alarm(10)
@@ -1024,7 +1024,7 @@ try:
             if (event in pending and hook.get("command") == pending[event]
                     and hook["enabled"] and hook["trustStatus"] in ("managed", "trusted")):
                 del pending[event]
-        sys.exit(int(bool(pending)))
+        sys.exit(3 if pending else 0)
     sys.exit(2)
 except (OSError, ValueError, KeyError, IndexError, TypeError):
     sys.exit(2)
@@ -1046,7 +1046,7 @@ check_codex_hooks() {
   if codex_hooks_ready; then
     printf 'All four Shiyi hooks are enabled and trusted in Codex.\n'
     return
-  elif [ "$?" -eq 1 ]; then
+  elif [ "$?" -eq 3 ]; then
     printf 'Some Shiyi hooks are missing, disabled or untrusted.\n' >&2
   else
     printf 'Could not verify Shiyi hooks with Codex.\n' >&2
