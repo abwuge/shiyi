@@ -41,6 +41,8 @@ enum Cmd {
     Hooks(Hooks),
     /// Run a stdio MCP server backed by Shiyi
     Mcp,
+    /// Update this client from GitHub Releases
+    Update,
     /// Print the built-in memory organization skill (SKILL.md)
     Skill,
     #[cfg(all(unix, feature = "remote"))]
@@ -49,12 +51,13 @@ enum Cmd {
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), String> {
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     let config = || load_client_config(&cli.overrides);
     match cli.cmd {
         Cmd::Hooks(Hooks::Check { host }) => hook::check(host, false).await,
         Cmd::Hooks(Hooks::Trust) => hook::check(Host::Codex, true).await,
+        Cmd::Update => update()?,
         Cmd::Skill => print!("{ORGANIZE_SKILL}"),
         Cmd::Hook { host, event } => hook::run_hook(host, event.as_deref(), &cli.overrides).await,
         Cmd::Mcp => serve_stdio_io(&config(), io::stdin().lock(), io::stdout().lock()).await?,
@@ -62,4 +65,19 @@ async fn main() -> Result<(), String> {
         Cmd::Relay => serve_relay(&config(), std::time::Duration::from_secs(900)).await?,
     }
     Ok(())
+}
+
+fn update() -> io::Result<()> {
+    #[cfg(unix)]
+    let (shell, script) = ("sh", include_str!("../../../scripts/install.sh"));
+    #[cfg(windows)]
+    let (shell, script) = ("powershell", include_str!("../../../scripts/install.ps1"));
+    let mut cmd = std::process::Command::new(shell);
+    #[cfg(windows)]
+    cmd.args(["-NoProfile", "-NonInteractive"]);
+    #[cfg(target_env = "musl")]
+    cmd.env("SHIYI_LIBC", "musl");
+    cmd.env("SHIYI_UPDATE_EXE", std::env::current_exe()?);
+    cmd.args(["-c", script.trim_start_matches('\u{feff}')]);
+    std::process::exit(cmd.status()?.code().unwrap_or(1));
 }

@@ -667,11 +667,12 @@ install_archive_binary() {
   mkdir -p "$extract_dir" "$BIN_DIR"
   tar -xzf "${TMP_DIR}/${archive_name}" -C "$extract_dir"
   [ -f "${extract_dir}/${bin_name}" ] || die "Expected binary '${bin_name}' missing from ${archive_name}"
-  tmp_bin="${BIN_DIR}/.${bin_name}.tmp.$$"
-  rm -f "$tmp_bin"
-  cp "${extract_dir}/${bin_name}" "$tmp_bin"
-  chmod 0755 "$tmp_bin"
-  mv -f "$tmp_bin" "${BIN_DIR}/${bin_name}"
+  tmp_bin="$(mktemp "${BIN_DIR}/.${bin_name}.XXXXXX")"
+  if ! (cp "${extract_dir}/${bin_name}" "$tmp_bin" && chmod 0755 "$tmp_bin" &&
+        mv -f "$tmp_bin" "$4"); then
+    rm -f "$tmp_bin"
+    die "Cannot install ${bin_name} in ${BIN_DIR}"
+  fi
 }
 
 install_binaries() {
@@ -684,31 +685,33 @@ install_binaries() {
     if [ "$LOCAL_MODE" -eq 1 ]; then
       want_mode="local"
     fi
-    cur_ver="$(detect_binary_version "${BIN_DIR}/shiyi")"
-    cur_mode="$(detect_binary_mode "${BIN_DIR}/shiyi")"
+    client_bin="${SHIYI_UPDATE_EXE:-${BIN_DIR}/shiyi}"
+    cur_ver="$(detect_binary_version "$client_bin")"
+    cur_mode="$(detect_binary_mode "$client_bin")"
+    if [ -n "${SHIYI_UPDATE_EXE:-}" ]; then
+      want_mode="${cur_mode:?Cannot determine the installed client mode}"
+    fi
     if [ "$FORCE" -ne 1 ] && [ "$cur_mode" = "$want_mode" ] && is_version_up_to_date "$cur_ver" "$tag_ver"; then
       printf 'shiyi is already up to date (%s, %s); skipping download.\n' "$cur_ver" "$cur_mode"
     else
-      if [ "$LOCAL_MODE" -eq 1 ]; then
-        install_archive_binary "$tag" "shiyi-local-${target}.tar.gz" "shiyi"
-        printf 'Installed standalone local shiyi to %s/shiyi\n' "$BIN_DIR"
-      else
-        install_archive_binary "$tag" "shiyi-${target}.tar.gz" "shiyi"
-        printf 'Installed remote client shiyi to %s/shiyi\n' "$BIN_DIR"
-      fi
+      package=shiyi
+      if [ "$want_mode" = local ]; then package=shiyi-local; fi
+      install_archive_binary "$tag" "${package}-${target}.tar.gz" shiyi "$client_bin"
+      printf 'Installed %s %s to %s\n' "$package" "$tag" "$client_bin"
       INSTALLED_BIN=1
       CLIENT_BIN_UPDATED=1
     fi
   fi
 
   if [ "$INIT_SERVER" -eq 1 ] && [ "$DOCKER_MODE" -eq 0 ]; then
-    cur_srv_ver="$(detect_binary_version "${BIN_DIR}/shiyid")"
+    server_bin="${SHIYI_UPDATE_EXE:-${BIN_DIR}/shiyid}"
+    cur_srv_ver="$(detect_binary_version "$server_bin")"
     if [ "$FORCE" -ne 1 ] && is_version_up_to_date "$cur_srv_ver" "$tag_ver"; then
       printf 'shiyid is already up to date (%s); skipping download.\n' "$cur_srv_ver"
     else
       srv_target="$(detect_server_target)"
-      install_archive_binary "$tag" "shiyid-${srv_target}.tar.gz" "shiyid"
-      printf 'Installed shiyid server to %s/shiyid\n' "$BIN_DIR"
+      install_archive_binary "$tag" "shiyid-${srv_target}.tar.gz" shiyid "$server_bin"
+      printf 'Installed shiyid %s to %s\n' "$tag" "$server_bin"
       INSTALLED_BIN=1
       SERVER_BIN_UPDATED=1
     fi
@@ -1188,6 +1191,18 @@ main() {
   trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
 
   target="$(detect_target)"
+  if [ -n "${SHIYI_UPDATE_EXE:-}" ]; then
+    # Self-update only replaces the invoking executable.
+    BIN_DIR="$(dirname "$SHIYI_UPDATE_EXE")"
+    VERSION=""
+    URL=""
+    tag="$(resolve_version)"
+    install_binaries "$tag" "$target"
+    if [ "$INSTALLED_BIN" -eq 1 ]; then
+      printf 'Restart running processes to use %s.\n' "$tag"
+    fi
+    return
+  fi
   tag="$(resolve_version)"
   tag_ver="${tag#v}"
   target_ver="$(normalize_ver "$tag")"

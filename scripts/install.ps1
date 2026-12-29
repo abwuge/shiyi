@@ -424,6 +424,15 @@ function Ensure-UserPath {
     }
 }
 
+$updateBin = $env:SHIYI_UPDATE_EXE
+if ($updateBin) {
+    $Version = ''
+    $BinDir = Split-Path -Parent $updateBin
+    $mode = Detect-BinaryMode -ExePath $updateBin
+    if (-not $mode) { throw "Cannot determine the client mode of $updateBin" }
+    $Local = $mode -eq 'local'
+}
+
 $localExplicit = [bool]$Local
 $urlSet = $PSBoundParameters.ContainsKey('Url')
 $tokenSet = $PSBoundParameters.ContainsKey('Token')
@@ -442,7 +451,7 @@ if ($Server) {
     throw "Prebuilt shiyid server binaries are only published for Linux (x86_64/aarch64). On Windows, set SHIYI_API_TOKEN and run Docker: docker run -d --name shiyid -e SHIYI_API_TOKEN -p 7420:7420 -v shiyi-data:/var/lib/shiyi ghcr.io/$Repo"
 }
 
-if (-not $Local -and -not $Url) {
+if (-not $updateBin -and -not $Local -and -not $Url) {
     $preCfgPath = Join-Path $ConfigDir 'client.json'
     if (Test-Path $preCfgPath) {
         try {
@@ -461,10 +470,10 @@ $target = 'x86_64-pc-windows-msvc'
 $tag = Resolve-ShiyiVersion
 $tagVer = ($tag -replace '^v', '').Trim()
 $targetVer = Normalize-Version $tag
-$installedVer = Detect-InstalledVersion
+$installedVer = if (-not $updateBin) { Detect-InstalledVersion }
 $archiveName = if ($Local) { "shiyi-local-$target.zip" } else { "shiyi-$target.zip" }
 $baseUrl = "https://github.com/$Repo/releases/download/$tag"
-$shiyiBin = Join-Path $BinDir 'shiyi.exe'
+$shiyiBin = if ($updateBin) { $updateBin } else { Join-Path $BinDir 'shiyi.exe' }
 $clientBinUpdated = $false
 
 $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("shiyi-install-" + [Guid]::NewGuid().ToString('N'))
@@ -503,6 +512,31 @@ try {
         if (-not (Test-Path $src)) {
             throw "Expected binary 'shiyi.exe' missing from archive"
         }
+        if ($updateBin) {
+            # Windows locks a running executable. Rename it before installing the new file.
+            $stage = "$shiyiBin.$([Guid]::NewGuid()).tmp"
+            $old = "$stage.old"
+            try {
+                [IO.File]::Copy($src, $stage)
+                [IO.File]::Move($shiyiBin, $old)
+                try { [IO.File]::Move($stage, $shiyiBin) }
+                catch {
+                    [IO.File]::Move($old, $shiyiBin)
+                    throw
+                }
+                # The updater still has the old image open until this script returns.
+                try { [IO.File]::Delete($old) }
+                catch {
+                    $env:SHIYI_OLD_IMAGE = $old
+                    $cleanup = 'for ($i=0; $i -lt 30; $i++) { Start-Sleep 1; try { [IO.File]::Delete($env:SHIYI_OLD_IMAGE); break } catch {} }'
+                    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-NonInteractive', '-Command', $cleanup
+                }
+            } finally {
+                Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
+            }
+            Write-Host "Updated $shiyiBin to $tag. Restart running processes to use it."
+            return
+        }
         Copy-Item -Path $src -Destination $shiyiBin -Force
         if ($Local) {
             Write-Host "Installed standalone local shiyi.exe to $BinDir"
@@ -512,6 +546,8 @@ try {
         $clientBinUpdated = $true
         Ensure-UserPath -Dir $BinDir
     }
+
+    if ($updateBin) { return }
 
     if ($manifestPath -and $installedVer -and (Compare-SemVer $installedVer $targetVer) -lt 0) {
         Invoke-Migrations -ManifestPath $manifestPath -Tag $tag -FromVer $installedVer -ToVer $targetVer -TmpDir $tmpDir

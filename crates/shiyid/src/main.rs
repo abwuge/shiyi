@@ -70,6 +70,8 @@ struct ServeArgs {
 enum Command {
     Serve(Box<ServeArgs>),
     Init,
+    /// Update this native server from GitHub Releases
+    Update,
 }
 
 struct AppState {
@@ -86,11 +88,28 @@ fn non_empty(value: &str) -> Result<String, &'static str> {
 }
 
 #[tokio::main]
-async fn main() {
+async fn main() -> std::io::Result<()> {
     match Cli::parse().command {
         Command::Init => println!("SHIYI_API_TOKEN={}", random_token("shiyi_live_")),
         Command::Serve(args) => serve(*args).await,
+        Command::Update => {
+            if !cfg!(target_os = "linux") {
+                eprintln!("Native shiyid releases are available only for Linux.");
+                std::process::exit(1);
+            }
+            let status = std::process::Command::new("sh")
+                .args([
+                    "-c",
+                    include_str!("../../../scripts/install.sh"),
+                    "sh",
+                    "--server",
+                ])
+                .env("SHIYI_UPDATE_EXE", std::env::current_exe()?)
+                .status()?;
+            std::process::exit(status.code().unwrap_or(1));
+        }
     }
+    Ok(())
 }
 
 async fn serve(a: ServeArgs) {
