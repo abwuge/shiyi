@@ -24,7 +24,7 @@
       "dev": ["axum", "tempfile"]
     },
     "shiyid": {
-      "loc": 1200,
+      "loc": 900,
       "internal": ["shiyi-engine"],
       "external": ["axum", "base64", "clap", "getrandom", "serde", "serde_json", "sha2", "subtle", "tokio", "url"],
       "dev": ["reqwest", "tempfile"]
