@@ -27,13 +27,13 @@ pub fn token_hash(token: &str) -> [u8; 32] {
 }
 
 pub struct AuthGuard {
-    api_token_hash: Option<[u8; 32]>,
+    api_token_hash: [u8; 32],
     oauth: Option<Arc<OAuth>>,
     buckets: Mutex<HashMap<String, (f64, Instant)>>,
 }
 
 impl AuthGuard {
-    pub fn new(api_token_hash: Option<[u8; 32]>, oauth: Option<Arc<OAuth>>) -> Self {
+    pub fn new(api_token_hash: [u8; 32], oauth: Option<Arc<OAuth>>) -> Self {
         Self {
             api_token_hash,
             oauth,
@@ -42,11 +42,6 @@ impl AuthGuard {
     }
 
     pub fn authenticate(&self, req: &Request) -> Result<CallerIdentity, Response> {
-        let Some(expected) = &self.api_token_hash else {
-            return Ok(CallerIdentity {
-                caller_id: "local-open".into(),
-            });
-        };
         let Some(token) = req
             .headers()
             .get(header::AUTHORIZATION)
@@ -58,7 +53,7 @@ impl AuthGuard {
             return Err(self.unauthorized());
         };
 
-        if bool::from(token_hash(token).ct_eq(expected)) {
+        if bool::from(token_hash(token).ct_eq(&self.api_token_hash)) {
             self.check_rate_limit("api-admin")?;
             return Ok(CallerIdentity {
                 caller_id: "api-admin".into(),

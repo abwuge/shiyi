@@ -505,7 +505,7 @@ if ($Local) {
 }
 
 if ($Server) {
-    throw "Prebuilt shiyid server binaries are only published for Linux (x86_64/aarch64). On Windows, run Docker: docker run -d --name shiyid -p 7420:7420 -v shiyi-data:/var/lib/shiyi ghcr.io/$Repo"
+    throw "Prebuilt shiyid server binaries are only published for Linux (x86_64/aarch64). On Windows, set SHIYI_API_TOKEN and run Docker: docker run -d --name shiyid -e SHIYI_API_TOKEN -p 7420:7420 -v shiyi-data:/var/lib/shiyi ghcr.io/$Repo"
 }
 
 if (-not $Local -and -not $Url) {

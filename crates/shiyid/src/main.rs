@@ -44,8 +44,8 @@ struct ServeArgs {
     #[arg(long, env = "SHIYI_DATA_DIR", default_value = "./data")]
     data_dir: PathBuf,
     #[arg(long, env = "SHIYI_API_TOKEN", value_parser = non_empty)]
-    api_token: Option<String>,
-    #[arg(long, env = "SHIYI_PUBLIC_BASE_URL", requires = "api_token", value_parser = non_empty)]
+    api_token: String,
+    #[arg(long, env = "SHIYI_PUBLIC_BASE_URL", value_parser = non_empty)]
     public_base_url: Option<String>,
     #[arg(long, env = "SHIYI_TRUST_PROXY", default_value_t = false)]
     trust_proxy: bool,
@@ -104,9 +104,12 @@ async fn serve(a: ServeArgs) {
         );
         std::process::exit(2);
     }
-    let token_hash = a.api_token.as_deref().map(auth::token_hash);
-    let oauth = a.public_base_url.zip(token_hash).map(|(base, hash)| {
-        Arc::new(OAuth::open(&base, hash, a.data_dir.join("oauth-state.json")).expect("init OAuth"))
+    let token_hash = auth::token_hash(&a.api_token);
+    let oauth = a.public_base_url.map(|base| {
+        Arc::new(
+            OAuth::open(&base, token_hash, a.data_dir.join("oauth-state.json"))
+                .expect("init OAuth"),
+        )
     });
     std::fs::create_dir_all(&a.data_dir).expect("create data_dir");
     let embedding = EmbeddingConfig::from_parts(

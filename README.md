@@ -87,7 +87,8 @@ Install and configure a hook client (`-Client antigravity` or `-Client codex`) o
 
 - Container image: `ghcr.io/abwuge/shiyi` (multi-arch `linux/amd64` and `linux/arm64`, listens on `0.0.0.0:7420`, persists data under `/var/lib/shiyi`).
 - Reverse proxy: pass `--trust-proxy` (or `SHIYI_TRUST_PROXY=true`) when binding a non-loopback address behind TLS termination; enable response compression (`zstd`, `gzip`) at the proxy if desired (`shiyi` automatically negotiates and decompresses both).
-- OAuth 2.1 (for ChatGPT and other OAuth MCP clients): Set `SHIYI_PUBLIC_BASE_URL` to enable OAuth. The server requires `SHIYI_API_TOKEN` when this URL is set. Use the same token for direct Bearer access and on the Shiyi authorization page.
+- `shiyid serve` requires a non-empty `SHIYI_API_TOKEN` even on localhost. Generate one with `shiyid init`. For standalone use without a server, install `shiyi-local`.
+- Set `SHIYI_PUBLIC_BASE_URL` to enable OAuth 2.1. Use the same API token for direct Bearer access and on the Shiyi authorization page.
 - Optional hybrid semantic recall (OpenAI-compatible `/v1/embeddings` stored as quantized `i8` vectors in SQLite): set `SHIYI_EMBEDDING_URL`, `SHIYI_EMBEDDING_API_KEY`, `SHIYI_EMBEDDING_MODEL`, and optionally `SHIYI_EMBEDDING_DIMENSIONS`. Existing active claims backfill automatically in the background on startup; when unset, `shiyid` runs in lexical + conditional mode.
 - Server-side invocation logging: `shiyid` persists redacted MCP call telemetry in `invocations.db` inside `SHIYI_DATA_DIR` (queryable via MCP `memory_invocations`). Configure retention with `SHIYI_INVOCATION_LOG_RETENTION_DAYS` (default `30`; set `0` to disable).
 
