@@ -46,7 +46,7 @@ jobs:
 
   docs-sync:
     name: Docs sync check
-    if: github.event_name != 'workflow_call'
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
