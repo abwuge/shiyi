@@ -10,6 +10,8 @@ Keep the limits intact. Reduce LOC by removing duplication, simplifying designs,
 
 CI checks every declared direct dependency, including optional and platform-specific packages. Each crate lists its permitted workspace dependencies under `internal` for all dependency kinds. External packages require separate approval under `external` for production, `dev` for tests and examples, or `build` for build scripts. An omitted list grants no permissions. Use the original Cargo package name even when importing it under an alias.
 
+The dependency checker also warns when a public `shiyi-proto` function appears to be called by just one other crate and has no calls inside the protocol crate. It scans formatted Rust source under `src/` for direct calls. Aliases, generated code, and unrelated methods with the same name can affect the result. Review ownership before moving code. These warnings do not fail CI.
+
 | Crate | Responsibility |
 |---|---|
 | `crates/shiyi-proto` | Sans-I/O protocol schemas, wire constants, secret redaction, token estimation, and embedded `SKILL.md` |

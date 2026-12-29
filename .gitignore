@@ -1,5 +1,6 @@
 # Build artifacts
 /target/
+__pycache__/
 *.rs.bk
 
 # Local runtime state and secrets
