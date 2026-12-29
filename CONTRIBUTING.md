@@ -8,6 +8,8 @@ Keep the limits intact. Reduce LOC by removing duplication, simplifying designs,
 
 ### Crate Responsibilities
 
+CI rejects direct workspace dependencies outside the [allowed edges](scripts/check_dependencies.py). Run `python3 scripts/check_dependencies.py` locally to check all declared dependencies, including optional, target-specific, build, and development dependencies.
+
 | Crate | Responsibility |
 |---|---|
 | `crates/shiyi-proto` | Sans-I/O protocol schemas, wire constants, secret redaction, token estimation, and embedded `SKILL.md` |
