@@ -162,7 +162,7 @@ function Test-AntigravityInstalled {
 function Test-CodexInstalled {
     $codexDir = Join-Path $HOME '.codex'
     $hooksPath = Join-Path $codexDir 'hooks.json'
-    if ((Test-Path $hooksPath) -and (Select-String -Path $hooksPath -Pattern 'shiyi hook' -Quiet)) {
+    if ((Test-Path $hooksPath) -and (Select-String -Path $hooksPath -Pattern 'shiyi(?:\.exe)?(?:\\")? hook' -Quiet)) {
         return $true
     }
     if (Test-Path (Join-Path $codexDir 'skills\shiyi-memory-organize\SKILL.md')) {
@@ -224,7 +224,7 @@ function Configure-Codex {
     $hooksPath = Join-Path $codexDir 'hooks.json'
     $changed = $false
 
-    if ((Test-Path $hooksPath) -and -not $Force -and -not (Select-String -Path $hooksPath -Pattern 'shiyi hook' -Quiet)) {
+    if ((Test-Path $hooksPath) -and -not $Force -and -not (Select-String -Path $hooksPath -Pattern 'shiyi(?:\.exe)?(?:\\")? hook' -Quiet)) {
         if (-not $AutoUpdate) {
             Write-Warning "Skipped $hooksPath because it already exists without Shiyi hooks (pass -Force to overwrite)."
         }
@@ -284,24 +284,15 @@ function Configure-Codex {
 
 function Confirm-CodexHooks {
     param([string]$ShiyiBin)
-    $codex = Get-Command codex -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $codex) {
-        Write-Warning 'Codex CLI not found. Review Shiyi hooks in Settings > Hooks.'
-        return
-    }
     & $ShiyiBin hooks check
-    if ($LASTEXITCODE -eq 0) { return }
+    if ($LASTEXITCODE -ne 1) { return }
     if ($env:CI -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
-        Write-Host 'Review Shiyi hooks with /hooks in Codex or Settings > Hooks.'
+        Write-Host 'Run shiyi hooks trust to approve the installed Shiyi commands.'
         return
     }
-    try {
-        $answer = Read-Host 'Open the Codex hook review menu now? [Y/n]'
-        if ($answer -in '', 'y', 'yes') {
-            Write-Host 'If the review menu does not appear at startup, type /hooks.'
-            & $codex.Source
-        }
-    } catch { Write-Warning 'Could not open Codex. Run /hooks in Codex to review.' }
+    if ((Read-Host "Trust Codex hooks for ${ShiyiBin}? [y/N]") -in 'y', 'yes') {
+        & $ShiyiBin hooks trust
+    }
 }
 
 function Update-InstalledClients {

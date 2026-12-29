@@ -779,7 +779,7 @@ is_antigravity_installed() {
 
 is_codex_installed() {
   codex_dir="${HOME}/.codex"
-  if [ -f "${codex_dir}/hooks.json" ] && grep -q 'shiyi hook' "${codex_dir}/hooks.json"; then
+  if [ -f "${codex_dir}/hooks.json" ] && grep -Eq 'shiyi(\\")? hook' "${codex_dir}/hooks.json"; then
     return 0
   fi
   if [ -f "${codex_dir}/skills/shiyi-memory-organize/SKILL.md" ]; then
@@ -815,14 +815,14 @@ EOF
     "SessionStart": [
       {
         "type": "command",
-        "command": "${shiyi_bin} hook SessionStart",
+        "command": "\"${shiyi_bin}\" hook SessionStart",
         "timeout": 5
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "${shiyi_bin} hook PreInvocation",
+        "command": "\"${shiyi_bin}\" hook PreInvocation",
         "timeout": 5
       }
     ],
@@ -832,7 +832,7 @@ EOF
         "hooks": [
           {
             "type": "command",
-            "command": "${shiyi_bin} hook PreToolUse",
+            "command": "\"${shiyi_bin}\" hook PreToolUse",
             "timeout": 5
           }
         ]
@@ -844,7 +844,7 @@ EOF
         "hooks": [
           {
             "type": "command",
-            "command": "${shiyi_bin} hook PostToolUse",
+            "command": "\"${shiyi_bin}\" hook PostToolUse",
             "timeout": 5
           }
         ]
@@ -895,7 +895,7 @@ configure_codex() {
   shiyi_bin="$(json_escape "${BIN_DIR}/shiyi")"
   changed=0
 
-  if [ -f "$hooks_path" ] && [ "$FORCE" -ne 1 ] && ! grep -q 'shiyi hook' "$hooks_path"; then
+  if [ -f "$hooks_path" ] && [ "$FORCE" -ne 1 ] && ! grep -Eq 'shiyi(\\")? hook' "$hooks_path"; then
     if [ "$is_auto" -eq 0 ]; then
       printf 'Skipped %s because it already exists without Shiyi hooks (pass --force to overwrite).\n' "$hooks_path" >&2
     fi
@@ -909,7 +909,7 @@ configure_codex() {
         "hooks": [
           {
             "type": "command",
-            "command": "${shiyi_bin} hook --host codex SessionStart",
+            "command": "\"${shiyi_bin}\" hook --host codex SessionStart",
             "timeout": 5
           }
         ]
@@ -920,7 +920,7 @@ configure_codex() {
         "hooks": [
           {
             "type": "command",
-            "command": "${shiyi_bin} hook --host codex UserPromptSubmit",
+            "command": "\"${shiyi_bin}\" hook --host codex UserPromptSubmit",
             "timeout": 5
           }
         ]
@@ -931,7 +931,7 @@ configure_codex() {
         "hooks": [
           {
             "type": "command",
-            "command": "${shiyi_bin} hook --host codex PreToolUse",
+            "command": "\"${shiyi_bin}\" hook --host codex PreToolUse",
             "timeout": 5,
             "includeWorkspaceRoots": true
           }
@@ -943,7 +943,7 @@ configure_codex() {
         "hooks": [
           {
             "type": "command",
-            "command": "${shiyi_bin} hook --host codex PostToolUse",
+            "command": "\"${shiyi_bin}\" hook --host codex PostToolUse",
             "timeout": 5,
             "includeWorkspaceRoots": true
           }
@@ -999,23 +999,19 @@ EOF
 }
 
 check_codex_hooks() {
-  if ! command -v codex >/dev/null 2>&1; then
-    printf 'Codex CLI not found. Review Shiyi hooks in Settings > Hooks.\n' >&2
-    return
+  if "$BIN_DIR/shiyi" hooks check; then
+    return 0
+  elif [ "$?" -ne 1 ]; then
+    return 0
   fi
-  "$BIN_DIR/shiyi" hooks check && return 0
-  # With curl | sh, stdin is the script. Codex on macOS needs the actual terminal device.
   if [ -n "${CI:-}" ] || [ ! -t 1 ] || { [ ! -t 0 ] && [ ! -p /dev/stdin ]; } || ! terminal=$(tty <&2); then
-    printf 'Review Shiyi hooks with /hooks in Codex or Settings > Hooks.\n' >&2
+    printf 'Run shiyi hooks trust to approve the installed Shiyi commands.\n' >&2
     return
   fi
-  printf 'Open the Codex hook review menu now? [Y/n] ' >&2
+  printf 'Trust Codex hooks for %s/shiyi? [y/N] ' "$BIN_DIR" >&2
   IFS= read -r answer <"$terminal" || return 0
   case "$answer" in
-    ''|[Yy]|[Yy][Ee][Ss])
-      printf 'If the review menu does not appear at startup, type /hooks.\n'
-      codex <"$terminal" || printf 'Could not open Codex. Run /hooks in Codex to review.\n' >&2
-      ;;
+    [Yy]|[Yy][Ee][Ss]) "$BIN_DIR/shiyi" hooks trust || printf 'Run shiyi hooks check to review remaining hooks.\n' >&2 ;;
   esac
 }
 

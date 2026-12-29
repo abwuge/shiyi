@@ -19,13 +19,11 @@ Alternatively, export `SHIYI_TOKEN` (and optionally `SHIYI_URL`) in the environm
 
 ## 2. Enable and review hooks
 
-For manual setup, copy `clients/codex/hooks.json` to `~/.codex/hooks.json`. Use the full binary path if Codex cannot find `shiyi` on its non-interactive `PATH`.
+For manual setup, use the absolute path to the binary in each command from [hooks.json](hooks.json). Merge those entries into `~/.codex/hooks.json`.
 
-Both installers run `shiyi hooks check`. Run it again at any time to check all four Shiyi hooks against the current binary. It queries the Codex CLI without changing trust settings. Exit codes are `0` for enabled and trusted, `1` for missing, disabled or untrusted, and `2` if verification fails or exceeds ten seconds.
+Both installers run `shiyi hooks check`. This read-only check exits with `0` when all four hooks are enabled and trusted, `1` for missing, disabled or untrusted hooks, or `2` when Codex CLI cannot verify them within ten seconds.
 
-If the check fails or cannot finish, an interactive install offers to open Codex. Press Enter or Y to review the hooks, or N to finish without opening Codex. Only you can approve the commands.
-
-If Codex skips the startup review, type `/hooks` in the CLI. You can also open **Settings > Hooks** in the desktop app. Use either option after a non-interactive install or a change to the hook commands. MCP tools can work while automatic recall is still disabled.
+Enter `y` at the installer prompt to approve the commands. Enter skips approval. After a non-interactive install, run `shiyi hooks trust` yourself. Shiyi asks Codex to save the current hashes in `~/.codex/config.toml` and checks again. Only enabled user hooks matching the event and full command for this binary qualify. Review disabled or customized commands in **Settings > Hooks**.
 
 ## 3. Configure MCP (`shiyi mcp`)
 

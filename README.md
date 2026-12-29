@@ -109,6 +109,8 @@ Clients with command-based lifecycle hooks (`SessionStart`, `PreInvocation` / `U
 - **Antigravity** (`clients/antigravity/`): Native plugin bundling lifecycle hooks, `shiyi mcp` stdio config, and the built-in `shiyi-memory-organize` skill.
 - **Codex** (`clients/codex/`): `shiyi hook --host codex` with `~/.codex/hooks.json`, built-in `shiyi-memory-organize` skill, and `shiyi mcp` stdio config ([clients/codex/README.md](clients/codex/README.md)).
 
+Run `shiyi hooks check --host antigravity` to verify the installed plugin commands. For Codex, run `shiyi hooks check` to inspect trust and `shiyi hooks trust` to approve matching user hooks.
+
 Both `shiyi hook` and `shiyi mcp` share the same Shiyi client config (`client.json` / env vars) and work against either a remote `shiyid` server or a local embedded SQLite database. In remote mode, `SessionStart` uses at least a 4 s timeout budget and surfaces any client/server version mismatch directly to the agent. Active `tool_call` rule triggers are synced to `state/ledger.json` on resolve/write events and periodically (`tool_sync_secs` / `SHIYI_TOOL_SYNC_SECS`, default `300`) by the short-idle local Unix-socket relay (`state/relay.sock`, which also reuses HTTP/2 connections), so `PreToolUse` pre-filters locally and only hits the origin when a trigger matches or the cache needs refresh.
 
 ### Checking recall

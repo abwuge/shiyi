@@ -53,6 +53,26 @@ fn antigravity_hooks_handle_boot_block_diagnostics_and_noise_suppression() {
     let art_s = art.to_str().unwrap();
     seed_hook_claims(&db, "run_command");
 
+    let plugin = dir.path().join(".gemini/config/plugins/shiyi");
+    std::fs::create_dir_all(&plugin).unwrap();
+    let template = include_str!("../../../clients/antigravity/hooks.json");
+    let bin = env!("CARGO_BIN_EXE_shiyi");
+    let quoted = json!(format!("\"{bin}\"")).to_string();
+    let installed = template.replace(
+        "shiyi hook",
+        &format!("{} hook", &quoted[1..quoted.len() - 1]),
+    );
+    for (content, expected) in [(template, 1), (installed.as_str(), 0)] {
+        std::fs::write(plugin.join("hooks.json"), content).unwrap();
+        let out = Command::new(bin)
+            .args(["hooks", "check", "--host", "antigravity"])
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(expected), "{out:?}");
+    }
+
     let boot = run_hook(
         &db,
         &[],
@@ -194,19 +214,21 @@ fn codex_hooks_emit_hook_specific_output_for_boot_prompt_block_and_error() {
 
     // A matching event alone cannot establish trust in this binary.
     let bin = env!("CARGO_BIN_EXE_shiyi");
-    let mut hooks: Vec<_> = [
+    let events = [
         "sessionStart",
         "userPromptSubmit",
         "preToolUse",
         "postToolUse",
-    ]
-    .into_iter()
-    .map(|event| {
-        let name = event[..1].to_uppercase() + &event[1..];
-        json!({"eventName":event, "command":format!("{bin} hook --host codex {name}"),
-                   "enabled":true, "trustStatus":"trusted"})
-    })
-    .collect();
+    ];
+    let mut hooks: Vec<_> = events
+        .into_iter()
+        .map(|event| {
+            let name = event[..1].to_uppercase() + &event[1..];
+            json!({"eventName":event, "command":format!("{bin} hook --host codex {name}"),
+                   "enabled":true, "trustStatus":"trusted","source":"user","isManaged":false,
+                   "key":event,"currentHash":"hash"})
+        })
+        .collect();
     hooks[1]["command"] = json!(format!("\"{bin}\" hook --host codex UserPromptSubmit"));
     hooks[1]["trustStatus"] = json!("managed");
     let mock = dir
@@ -215,7 +237,15 @@ fn codex_hooks_emit_hook_specific_output_for_boot_prompt_block_and_error() {
     let script = if cfg!(windows) {
         "@set /p init=\r\n@type reply.json"
     } else {
-        "#!/bin/sh\nread -r init\n/bin/cat reply.json"
+        r#"#!/bin/sh
+read -r init; read -r initialized; read -r list
+/bin/cat reply.json
+if read -r write; then
+    echo "$write" > write.json
+    echo '{"id":3,"result":{"status":"ok"}}'
+    read -r list
+    /bin/cat reply.json
+fi"#
     };
     std::fs::write(&mock, script).unwrap();
     #[cfg(unix)]
@@ -223,14 +253,14 @@ fn codex_hooks_emit_hook_specific_output_for_boot_prompt_block_and_error() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&mock, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let check = |reply: Value, code| {
+    let check = |action, reply: Value, code| {
         std::fs::write(
             dir.path().join("reply.json"),
             format!("{{\"id\":1}}\n{reply}\n"),
         )
         .unwrap();
         let out = Command::new(bin)
-            .args(["hooks", "check"])
+            .args(["hooks", action])
             .current_dir(dir.path())
             .env("PATH", dir.path())
             .output()
@@ -239,19 +269,30 @@ fn codex_hooks_emit_hook_specific_output_for_boot_prompt_block_and_error() {
         String::from_utf8(out.stdout).unwrap()
     };
     let response = |hooks: &[Value]| json!({"id":2,"result":{"data":[{"hooks":hooks}]}});
-    check(response(&hooks), 0);
+    check("check", response(&hooks), 0);
     hooks[0]["enabled"] = json!(false);
     hooks[1]["trustStatus"] = json!("untrusted");
     hooks[2]["command"] = json!("other hook --host codex PreToolUse");
     hooks.pop();
-    let warning = check(response(&hooks), 1);
-    for event in [
-        "SessionStart",
-        "UserPromptSubmit",
-        "PreToolUse",
-        "PostToolUse",
-    ] {
-        assert!(warning.contains(event));
+    let warning = check("check", response(&hooks), 1);
+    for event in events {
+        assert!(warning.to_lowercase().contains(&event.to_lowercase()));
     }
-    check(json!({"id":2, "error":{"message":"unsupported"}}), 2);
+    #[cfg(unix)]
+    {
+        let file = dir.path().join("write.json");
+        assert!(!file.exists());
+        check("trust", response(&hooks), 1);
+        let write: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(
+            write["params"],
+            json!({"keyPath":"hooks.state","mergeStrategy":"upsert",
+            "value":{"userPromptSubmit":{"trusted_hash":"hash"}}})
+        );
+    }
+    check(
+        "check",
+        json!({"id":2, "error":{"message":"unsupported"}}),
+        2,
+    );
 }
