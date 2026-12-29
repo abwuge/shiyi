@@ -1,7 +1,7 @@
 # Shiyi Repository Rules
 
 - **Language**: Use pure English across code, comments, CLI/UI strings, and documentation (mention the Chinese origin only in the Name section of `README.md`; use `Shiyi` everywhere else).
-- **Budgets**: [scripts/check_loc.py](scripts/check_loc.py) defines the allowed crates and all production and test limits. Run it after formatting to see current usage and limits.
+- **Architecture**: [scripts/architecture.json](scripts/architecture.json) defines the crates, production and test budgets, and allowed dependencies. Keep these rules in this file only. Run both checkers after formatting.
 - **LOC reduction discipline**:
   - Fix a LOC overrun only inside the over-budget crate. Do not modify another crate or move responsibilities across crate boundaries to meet the limit. Ordinary cross-crate refactoring requires no extra approval.
   - Never raise LOC or test-count thresholds to make `scripts/check_loc.py` pass.

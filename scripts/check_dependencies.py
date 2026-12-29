@@ -1,35 +1,36 @@
 #!/usr/bin/env python3
-"""Enforce direct dependency directions between workspace crates."""
+"""Check declared dependencies against the workspace architecture policy."""
 
 import json
 import subprocess
 from pathlib import Path
 
-ALLOWED_EDGES = {
-    ("shiyi", "shiyi-engine"),
-    ("shiyi", "shiyi-proto"),
-    ("shiyid", "shiyi-engine"),
-    ("shiyi-engine", "shiyi-proto"),
-}
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def main() -> int:
+    crates = json.loads((ROOT / "scripts/architecture.json").read_text(encoding="utf-8"))["crates"]
     metadata = subprocess.check_output(
-        ["cargo", "metadata", "--format-version", "1", "--no-deps"],
-        cwd=Path(__file__).resolve().parents[1],
+        ["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=ROOT
     )
     packages = json.loads(metadata)["packages"]
     members = {pkg["name"] for pkg in packages}
-    # Cargo reports the original package name even for renamed dependencies.
-    edges = {
-        (pkg["name"], dep["name"])
-        for pkg in packages
-        for dep in pkg["dependencies"]
-        if dep["name"] in members
-    }
-    forbidden = edges - ALLOWED_EDGES
-    for source, target in sorted(forbidden):
-        print(f"Forbidden workspace dependency: {source} -> {target}")
+    if members != crates.keys():
+        print("Workspace and policy disagree on crates:", sorted(members ^ crates.keys()))
+        return 1
+
+    forbidden = set()
+    for pkg in packages:
+        source = pkg["name"]
+        for dep in pkg["dependencies"]:
+            # Cargo preserves the original package name for renamed dependencies.
+            target = dep["name"]
+            group = "internal" if target in members else dep["kind"] or "external"
+            if target not in crates[source].get(group, []):
+                forbidden.add((source, target, group))
+
+    for source, target, group in sorted(forbidden):
+        print(f"Forbidden {group} dependency: {source} -> {target}")
     return int(bool(forbidden))
 
 

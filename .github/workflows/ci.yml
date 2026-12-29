@@ -29,7 +29,7 @@ jobs:
       - name: Check formatting
         if: matrix.os == 'ubuntu-latest'
         run: cargo fmt --all -- --check
-      - name: Check crate dependency directions
+      - name: Check internal and external dependency allowlists
         if: matrix.os == 'ubuntu-latest'
         run: python3 scripts/check_dependencies.py
       - name: Check LOC and test budgets
@@ -93,7 +93,7 @@ jobs:
       - name: Lint install and release scripts
         run: |
           shellcheck scripts/install.sh migrations/*/migrate.sh
-          python3 -m py_compile .github/scripts/release_notes.py scripts/check_loc.py
+          python3 -m py_compile .github/scripts/release_notes.py scripts/check_loc.py scripts/check_dependencies.py
           pwsh -NoProfile -Command '
             foreach ($f in @("scripts/install.ps1") + (Get-ChildItem migrations -Recurse -Filter migrate.ps1 | ForEach-Object { $_.FullName })) {
               $errors = $null

@@ -3,22 +3,17 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-PROD_LOC_BUDGETS: dict[str, int] = {
-    "shiyi-proto": 600,
-    "shiyi-engine": 3000,
-    "shiyi": 1200,
-    "shiyid": 1200,
-}
-
-MAX_SINGLE_TEST_LOC = 160
-MAX_TEST_HELPER_LOC = 120
-TEST_COUNT_BASE = 2
-TEST_COUNT_LOC_STEP = 300
+POLICY = json.loads(Path(__file__).with_name("architecture.json").read_text(encoding="utf-8"))
+MAX_SINGLE_TEST_LOC = POLICY["tests"]["max_function_loc"]
+MAX_TEST_HELPER_LOC = POLICY["tests"]["max_helper_loc"]
+TEST_COUNT_BASE = POLICY["tests"]["base_count"]
+TEST_COUNT_LOC_STEP = POLICY["tests"]["loc_per_test"]
 
 TEST_ATTR_RE = re.compile(
     r"^\s*#\s*\[\s*(?:[A-Za-z0-9_]+::)*test(?:\s*\(.*\))?\s*\]\s*$"
@@ -244,9 +239,9 @@ def main() -> int:
     violations: list[str] = []
 
     for crate in discovered:
-        if crate not in PROD_LOC_BUDGETS:
+        if crate not in POLICY["crates"]:
             violations.append(
-                f"{crate}: missing production LOC budget in scripts/check_loc.py"
+                f"{crate}: missing crate policy in scripts/architecture.json"
             )
 
     print(
@@ -254,7 +249,8 @@ def main() -> int:
     )
     print("-" * 70)
 
-    for crate, prod_budget in PROD_LOC_BUDGETS.items():
+    for crate, rules in POLICY["crates"].items():
+        prod_budget = rules["loc"]
         crate_dir = crates_dir / crate
         if not crate_dir.is_dir():
             violations.append(f"{crate}: configured crate directory does not exist")

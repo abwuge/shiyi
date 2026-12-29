@@ -1,0 +1,33 @@
+{
+  "tests": {
+    "max_function_loc": 160,
+    "max_helper_loc": 120,
+    "base_count": 2,
+    "loc_per_test": 300
+  },
+  "crates": {
+    "shiyi-proto": {
+      "loc": 600,
+      "internal": [],
+      "external": ["serde", "serde_with_macros"]
+    },
+    "shiyi-engine": {
+      "loc": 3000,
+      "internal": ["shiyi-proto"],
+      "external": ["reqwest", "rusqlite", "serde", "serde_json", "sha2", "thiserror", "tokio", "uuid"],
+      "dev": ["tempfile"]
+    },
+    "shiyi": {
+      "loc": 1200,
+      "internal": ["shiyi-engine", "shiyi-proto"],
+      "external": ["clap", "reqwest", "serde", "serde_json", "tokio", "url", "uuid", "which"],
+      "dev": ["axum", "tempfile"]
+    },
+    "shiyid": {
+      "loc": 1200,
+      "internal": ["shiyi-engine"],
+      "external": ["axum", "base64", "clap", "getrandom", "serde", "serde_json", "sha2", "subtle", "tokio", "url"],
+      "dev": ["reqwest", "tempfile"]
+    }
+  }
+}
