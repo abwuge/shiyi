@@ -1,7 +1,7 @@
 use std::io;
 
 use clap::{Parser, Subcommand};
-#[cfg(all(unix, not(feature = "local")))]
+#[cfg(all(unix, feature = "remote"))]
 use shiyi::backend::serve_relay;
 use shiyi::config::{ClientConfigOverrides, load_client_config};
 use shiyi::hook::{self, Host};
@@ -43,7 +43,7 @@ enum Cmd {
     Mcp,
     /// Print the built-in memory organization skill (SKILL.md)
     Skill,
-    #[cfg(all(unix, not(feature = "local")))]
+    #[cfg(all(unix, feature = "remote"))]
     #[command(hide = true)]
     Relay,
 }
@@ -56,9 +56,9 @@ async fn main() -> Result<(), String> {
         Cmd::Hooks(Hooks::Check { host }) => hook::check(host, false).await,
         Cmd::Hooks(Hooks::Trust) => hook::check(Host::Codex, true).await,
         Cmd::Skill => print!("{ORGANIZE_SKILL}"),
-        Cmd::Hook { host, event } => hook::run_hook(host, event, &cli.overrides).await,
+        Cmd::Hook { host, event } => hook::run_hook(host, event.as_deref(), &cli.overrides).await,
         Cmd::Mcp => serve_stdio_io(&config(), io::stdin().lock(), io::stdout().lock()).await?,
-        #[cfg(all(unix, not(feature = "local")))]
+        #[cfg(all(unix, feature = "remote"))]
         Cmd::Relay => serve_relay(&config(), std::time::Duration::from_secs(900)).await?,
     }
     Ok(())

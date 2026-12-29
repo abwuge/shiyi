@@ -23,12 +23,10 @@ pub enum Host {
     Codex,
 }
 
-pub async fn run_hook(host: Host, event: Option<String>, overrides: &ClientConfigOverrides) {
+pub async fn run_hook(host: Host, event: Option<&str>, overrides: &ClientConfigOverrides) {
     let input = serde_json::from_reader(io::stdin().lock()).unwrap_or(Value::Null);
     let cfg = load_client_config(overrides);
-    let event = event
-        .as_deref()
-        .filter(|s| input.is_object() && !s.is_empty());
+    let event = event.filter(|s| input.is_object() && !s.is_empty());
     let request = match host {
         Host::Codex => codex::parse(event, &input),
         Host::Antigravity => antigravity::parse(event, &input),
@@ -142,10 +140,8 @@ impl Request<'_> {
                 ),
                 None => guide.into(),
             };
-            if let Some(srv) = packed.server_version
-                && !srv.is_empty()
-                && srv != VERSION
-            {
+            let srv = packed.server_version.unwrap_or_default();
+            if !srv.is_empty() && srv != VERSION {
                 text.push_str(&format!("\n\n[Shiyi warning] Client version ({VERSION}) differs from server version ({srv}); upgrade client or server to match."));
             }
             return Ok(Some(text));
@@ -174,12 +170,10 @@ pub async fn check(host: Host, trust: bool) {
 
 fn expected(template: &str, key: &str) -> io::Result<Vec<(String, [String; 2])>> {
     let exe = env::current_exe()?;
-    let path = exe
-        .to_str()
-        .ok_or_else(|| io::Error::other("invalid hook path"))?;
-    if path.contains(['"', '$', '`', '%', '\n', '\r']) {
+    let supported = |s: &&str| !s.contains(['"', '$', '`', '%', '\n', '\r']);
+    let Some(path) = exe.to_str().filter(supported) else {
         return Err(io::Error::other("unsupported hook path"));
-    }
+    };
     let quoted = format!("\"{path}\"");
     let safe = path
         .chars()
@@ -191,10 +185,8 @@ fn expected(template: &str, key: &str) -> io::Result<Vec<(String, [String; 2])>>
         let group = &groups[0];
         let hook = group.pointer("/hooks/0").unwrap_or(group);
         let cmd = hook["command"].as_str().unwrap();
-        commands.push((
-            event.clone(),
-            [plain, &quoted].map(|p| cmd.replacen("shiyi", p, 1)),
-        ));
+        let variants = [plain, &quoted].map(|p| cmd.replacen("shiyi", p, 1));
+        commands.push((event.clone(), variants));
     }
     Ok(commands)
 }

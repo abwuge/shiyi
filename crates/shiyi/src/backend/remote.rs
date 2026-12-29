@@ -109,16 +109,11 @@ impl Backend {
         if let Some(tok) = &self.config.token {
             req = req.bearer_auth(tok);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| format!("remote mcp request failed: {e}"))?;
+        let failed = |e| format!("remote mcp request failed: {e}");
+        let resp = req.send().await.map_err(failed)?;
         let status = resp.status().as_u16();
-        let ver = resp
-            .headers()
-            .get(VERSION_HEADER)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
+        let version = resp.headers().get(VERSION_HEADER);
+        let version = version.and_then(|v| v.to_str().ok()).map(String::from);
         let text = resp.text().await.unwrap_or_default();
         let body = text.trim();
         if !(200..300).contains(&status) {
@@ -128,7 +123,7 @@ impl Backend {
             .then(|| serde_json::from_str(body))
             .transpose()
             .map_err(|e| format!("invalid remote mcp response: {e}"))?;
-        Ok((val, ver))
+        Ok((val, version))
     }
 
     pub(super) async fn resolve_remote(
@@ -159,8 +154,7 @@ impl Backend {
             return None;
         }
         let content = val.pointer_mut("/result/structuredContent")?.take();
-        let plan = serde_json::from_value(content).ok()?;
-        Some((plan, version))
+        Some((serde_json::from_value(content).ok()?, version))
     }
 }
 
@@ -170,12 +164,10 @@ impl Backend {
         let mut l = ClientLedgerState::load(&self.ledger_path);
         let since = l.tool_rules_seq.filter(|_| l.tool_rules_ns == ns);
         let rpc = json!({ "jsonrpc": "2.0", "id": 1, "method": "shiyi/tool_rules", "params": { "namespace": ns, "last_change_seq": since } });
-        let (val, _) = self
-            .send_mcp_direct(&rpc, "hook", Some(Duration::from_secs(5)))
-            .await?;
-        if let Some(res) = val.as_ref().and_then(|v| v.get("result"))
-            && let Some(seq) = res["change_seq"].as_u64()
-        {
+        let timeout = Some(Duration::from_secs(5));
+        let (val, _) = self.send_mcp_direct(&rpc, "hook", timeout).await?;
+        let res = &val.unwrap_or_default()["result"];
+        if let Some(seq) = res["change_seq"].as_u64() {
             let rules = serde_json::from_value(res["rules"].clone()).ok();
             l.update_tool_rules(ns, seq, rules);
             l.save(&self.ledger_path);
@@ -185,9 +177,7 @@ impl Backend {
 
     async fn try_relay(&self, body: &Value, req_timeout: Duration) -> Option<RelayResp> {
         let sock = self.ledger_path.with_file_name("relay.sock");
-        let Ok(Ok(mut stream)) =
-            timeout(Duration::from_millis(50), UnixStream::connect(&sock)).await
-        else {
+        let Some(mut stream) = connect_relay(&sock).await else {
             if self.spawn_relay
                 && let Ok(exe) = env::current_exe()
             {
@@ -210,19 +200,21 @@ impl Backend {
             serde_json::from_str(&lines.next_line().await.ok()??).ok()
         })
         .await
-        .ok()
-        .flatten()?;
+        .ok()??;
         (!is_unauth(&res)).then_some(res)
     }
 }
 
 #[cfg(unix)]
+async fn connect_relay(sock: &std::path::Path) -> Option<UnixStream> {
+    let connect = UnixStream::connect(sock);
+    timeout(Duration::from_millis(50), connect).await.ok()?.ok()
+}
+
+#[cfg(unix)]
 pub async fn serve_relay(cfg: &ResolvedClientConfig, idle_timeout: Duration) -> Result<(), String> {
     let sock = cfg.state_dir.join("relay.sock");
-    if timeout(Duration::from_millis(50), UnixStream::connect(&sock))
-        .await
-        .is_ok_and(|r| r.is_ok())
-    {
+    if connect_relay(&sock).await.is_some() {
         return Ok(());
     }
     let _ = fs::create_dir_all(&cfg.state_dir);
