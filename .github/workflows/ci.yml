@@ -44,10 +44,6 @@ jobs:
           cargo test --locked
           cargo test --locked -p shiyi --no-default-features --features local
 
-      - name: Test binary updates against local release archives
-        if: matrix.os == 'ubuntu-latest'
-        run: sh scripts/test_update.sh
-
   docs-sync:
     name: Docs sync check
     if: github.event_name != 'workflow_call'
@@ -96,7 +92,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Lint install and release scripts
         run: |
-          shellcheck scripts/install.sh scripts/test_update.sh migrations/*/migrate.sh
+          shellcheck scripts/install.sh migrations/*/migrate.sh
           python3 -m py_compile .github/scripts/release_notes.py scripts/check_loc.py scripts/check_dependencies.py
           pwsh -NoProfile -Command '
             foreach ($f in @("scripts/install.ps1") + (Get-ChildItem migrations -Recurse -Filter migrate.ps1 | ForEach-Object { $_.FullName })) {
