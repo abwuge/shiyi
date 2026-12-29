@@ -23,13 +23,13 @@ pub struct ClientConfigOverrides {
 #[derive(Debug, Clone)]
 pub struct ResolvedClientConfig {
     #[cfg(not(feature = "local"))]
-    pub url: Option<String>,
+    pub url: String,
     #[cfg(not(feature = "local"))]
     pub token: Option<String>,
     #[cfg(not(feature = "local"))]
-    pub resolve_timeout_ms: Option<u64>,
+    pub resolve_timeout_ms: u64,
     #[cfg(not(feature = "local"))]
-    pub tool_sync_secs: Option<u64>,
+    pub tool_sync_secs: u64,
     #[cfg(feature = "local")]
     pub db_path: PathBuf,
     #[cfg(feature = "local")]
@@ -83,10 +83,14 @@ pub fn resolve_client_config_with<F: Fn(&str) -> Option<String>>(
     return ResolvedClientConfig {
         url: clean(overrides.url.clone())
             .or_else(|| get("SHIYI_URL", "url"))
-            .map(|u| u.trim_end_matches('/').into()),
+            .unwrap_or_default()
+            .trim_end_matches('/')
+            .into(),
         token: clean(overrides.token.clone()).or_else(|| get("SHIYI_TOKEN", "token")),
-        resolve_timeout_ms: u64v("SHIYI_TIMEOUT_MS", "resolve_timeout_ms"),
-        tool_sync_secs: u64v("SHIYI_TOOL_SYNC_SECS", "tool_sync_secs"),
+        resolve_timeout_ms: u64v("SHIYI_TIMEOUT_MS", "resolve_timeout_ms").unwrap_or(800),
+        tool_sync_secs: u64v("SHIYI_TOOL_SYNC_SECS", "tool_sync_secs")
+            .unwrap_or(300)
+            .max(5),
         namespace,
         state_dir,
     };

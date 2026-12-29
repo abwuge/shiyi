@@ -50,7 +50,7 @@ async fn client_ledger_deduplicates_sessions_and_enforces_token_budget() {
         invocation_log_retention_days: 0,
         state_dir: dir.path().join("state"),
     };
-    let backend = Backend::open(&cfg, cfg.state_dir.clone(), false).unwrap();
+    let backend = Backend::open(&cfg, false).unwrap();
 
     let ctx = ResolveContext::default();
     let first = backend

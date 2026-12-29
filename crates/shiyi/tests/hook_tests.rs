@@ -191,4 +191,67 @@ fn codex_hooks_emit_hook_specific_output_for_boot_prompt_block_and_error() {
             .unwrap()
             .contains("WAL write lock")
     );
+
+    // A matching event alone cannot establish trust in this binary.
+    let bin = env!("CARGO_BIN_EXE_shiyi");
+    let mut hooks: Vec<_> = [
+        "sessionStart",
+        "userPromptSubmit",
+        "preToolUse",
+        "postToolUse",
+    ]
+    .into_iter()
+    .map(|event| {
+        let name = event[..1].to_uppercase() + &event[1..];
+        json!({"eventName":event, "command":format!("{bin} hook --host codex {name}"),
+                   "enabled":true, "trustStatus":"trusted"})
+    })
+    .collect();
+    hooks[1]["command"] = json!(format!("\"{bin}\" hook --host codex UserPromptSubmit"));
+    hooks[1]["trustStatus"] = json!("managed");
+    let mock = dir
+        .path()
+        .join(if cfg!(windows) { "codex.cmd" } else { "codex" });
+    let script = if cfg!(windows) {
+        "@set /p init=\r\n@type reply.json"
+    } else {
+        "#!/bin/sh\nread -r init\n/bin/cat reply.json"
+    };
+    std::fs::write(&mock, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&mock, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let check = |reply: Value, code| {
+        std::fs::write(
+            dir.path().join("reply.json"),
+            format!("{{\"id\":1}}\n{reply}\n"),
+        )
+        .unwrap();
+        let out = Command::new(bin)
+            .args(["hooks", "check"])
+            .current_dir(dir.path())
+            .env("PATH", dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let response = |hooks: &[Value]| json!({"id":2,"result":{"data":[{"hooks":hooks}]}});
+    check(response(&hooks), 0);
+    hooks[0]["enabled"] = json!(false);
+    hooks[1]["trustStatus"] = json!("untrusted");
+    hooks[2]["command"] = json!("other hook --host codex PreToolUse");
+    hooks.pop();
+    let warning = check(response(&hooks), 1);
+    for event in [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+    ] {
+        assert!(warning.contains(event));
+    }
+    check(json!({"id":2, "error":{"message":"unsupported"}}), 2);
 }

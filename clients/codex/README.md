@@ -21,7 +21,9 @@ Alternatively, export `SHIYI_TOKEN` (and optionally `SHIYI_URL`) in the environm
 
 For manual setup, copy `clients/codex/hooks.json` to `~/.codex/hooks.json`. Use the full binary path if Codex cannot find `shiyi` on its non-interactive `PATH`.
 
-The installers use the Codex CLI to check that all four Shiyi hooks are enabled and trusted. The shell installer uses Python 3.6 or later to query the Codex app server and parse its JSON response. Installation works without Python. If the check fails or cannot finish, an interactive install offers to open Codex. Press Enter or Y to review the hooks, or N to finish without opening Codex. Only you can approve the commands.
+Both installers run `shiyi hooks check`. Run it again at any time to check all four Shiyi hooks against the current binary. It queries the Codex CLI without changing trust settings. Exit codes are `0` for enabled and trusted, `1` for missing, disabled or untrusted, and `2` if verification fails or exceeds ten seconds.
+
+If the check fails or cannot finish, an interactive install offers to open Codex. Press Enter or Y to review the hooks, or N to finish without opening Codex. Only you can approve the commands.
 
 If Codex skips the startup review, type `/hooks` in the CLI. You can also open **Settings > Hooks** in the desktop app. Use either option after a non-interactive install or a change to the hook commands. MCP tools can work while automatic recall is still disabled.
 

@@ -16,10 +16,7 @@ fn pick_str<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
 }
 
 pub async fn run_hook(host: &str, event_arg: Option<String>, overrides: &ClientConfigOverrides) {
-    let Some(input) = io::read_to_string(io::stdin())
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-    else {
+    let Ok(input) = serde_json::from_reader::<_, Value>(io::stdin().lock()) else {
         println!("{{}}");
         return;
     };
@@ -28,9 +25,9 @@ pub async fn run_hook(host: &str, event_arg: Option<String>, overrides: &ClientC
         .as_deref()
         .filter(|s| !s.is_empty())
         .or_else(|| pick_str(&input, &["hookEventName", "hook_event_name"]))
-        .unwrap_or("");
+        .unwrap_or_default();
     let cfg = load_client_config(overrides);
-    let out = match Backend::open(&cfg, cfg.state_dir.clone(), false) {
+    let out = match Backend::open(&cfg, false) {
         #[allow(unused_mut)]
         Ok(mut backend) => {
             #[cfg(all(unix, not(feature = "local")))]
@@ -59,59 +56,37 @@ fn build_context(
     input: &Value,
     tc: Option<(&str, &Value)>,
 ) -> ResolveContext {
-    let mut paths: Vec<String> = input["workspacePaths"]
+    let roots = input["workspacePaths"]
         .as_array()
-        .or_else(|| input["workspace_roots"].as_array())
+        .or_else(|| input["workspace_roots"].as_array());
+    let mut paths: Vec<_> = roots
         .into_iter()
         .flatten()
-        .filter_map(|v| v.as_str().map(String::from))
+        .filter_map(Value::as_str)
         .collect();
-    if paths.is_empty()
-        && let Some(cwd) = pick_str(input, &["cwd"])
-    {
-        paths.push(cwd.into());
+    if paths.is_empty() {
+        paths.extend(pick_str(input, &["cwd"]));
     }
-    let ws = paths.iter().find(|p| !p.is_empty()).cloned();
-    if let Some((_, args)) = tc
-        && let Some(p) = pick_str(args, &["Path", "path", "TargetFile", "file_path"])
-    {
-        paths.push(p.into());
+    let ws = paths.iter().find(|p| !p.is_empty()).copied();
+    if let Some((_, args)) = tc {
+        paths.extend(pick_str(args, &["Path", "path", "TargetFile", "file_path"]));
     }
-    let project = ws
-        .as_deref()
-        .and_then(|p| Path::new(p).file_name()?.to_str())
-        .map(String::from);
+
     ResolveContext {
         scope: Scope {
             namespace: namespace.into(),
-            project,
-            workspace: ws,
+            project: ws.and_then(basename),
+            workspace: ws.map(String::from),
             agent: Some(if codex { "codex" } else { "antigravity" }.into()),
         },
-        active_paths: paths,
+        active_paths: paths.into_iter().map(String::from).collect(),
         environment: Some(env::consts::OS.into()),
         ..Default::default()
     }
 }
 
-fn tool_event_ctx(tc: Option<(&str, &Value)>) -> Option<(String, Option<String>, String)> {
-    let (name, args) = tc?;
-    let cmd = pick_str(args, &["CommandLine", "command", "cmd"]).unwrap_or("");
-    let family = cmd.split_whitespace().next().map(|s| {
-        Path::new(s)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(s)
-            .into()
-    });
-    let text = if !cmd.is_empty() {
-        cmd.into()
-    } else if args.is_null() {
-        String::new()
-    } else {
-        args.to_string()
-    };
-    Some((name.into(), family, text))
+fn basename(path: &str) -> Option<String> {
+    Path::new(path).file_name()?.to_str().map(String::from)
 }
 
 fn extract_codex_tool_error(resp: &Value) -> Option<String> {
@@ -179,12 +154,11 @@ async fn dispatch_event(
     let sid = pick_str(input, &["conversationId", "session_id"]).unwrap_or("default-session");
     let tc = tool_call(input);
     let ctx = build_context(namespace, codex, input, tc);
+    let resolve = |event| backend.resolve_and_pack(sid, &ctx, event);
     match event_name {
         "SessionStart" => {
             let guide = SESSION_START_GUIDE.trim();
-            let packed = backend
-                .resolve_and_pack(sid, &ctx, make_event(EventKind::Boot, None))
-                .await;
+            let packed = resolve(make_event(EventKind::Boot, None)).await;
             let mut text = match packed.prompt_block {
                 Some(b) => format!("{guide}\n\n{b}"),
                 None if packed.stale_cache => format!(
@@ -206,8 +180,7 @@ async fn dispatch_event(
             let q = clean_hook_query(pick_str(input, &["lastUserInput", "prompt"]).unwrap_or(""));
             if (codex || input["invocationNum"].as_u64().unwrap_or(0) == 0)
                 && !q.is_empty()
-                && let Some(b) = backend
-                    .resolve_and_pack(sid, &ctx, make_event(EventKind::UserMessage, Some(q)))
+                && let Some(b) = resolve(make_event(EventKind::UserMessage, Some(q)))
                     .await
                     .prompt_block
             {
@@ -219,58 +192,59 @@ async fn dispatch_event(
                 inject_json(codex, "UserPromptSubmit", blocks.join("\n\n"))
             }
         }
-        "PreToolUse" => {
-            let allow = if codex {
-                json!({})
+        "PreToolUse" | "PostToolUse" => {
+            let pre = event_name == "PreToolUse";
+            let mut output = if pre && !codex {
+                json!({"decision":"allow"})
             } else {
-                json!({ "decision": "allow" })
+                json!({})
             };
-            let Some((tool, family, text)) = tool_event_ctx(tc) else {
-                return allow;
+            let args = tc.map_or(&Value::Null, |(_, args)| args);
+            let cmd = pick_str(args, &["CommandLine", "command", "cmd"]);
+            let mut ev = if pre {
+                if tc.is_none() {
+                    return output;
+                }
+                let text = cmd
+                    .map(String::from)
+                    .or_else(|| (!args.is_null()).then(|| args.to_string()));
+                make_event(EventKind::ToolCall, text)
+            } else {
+                let err = match pick_str(input, &["error"]) {
+                    Some(s) if !s.trim().is_empty() => Some(s.to_owned()),
+                    _ if codex => extract_codex_tool_error(&input["tool_response"]),
+                    _ => None,
+                };
+                let Some(err) = err else { return output };
+                let snip: String = err.chars().take(400).collect();
+                let mut ev = make_event(EventKind::ToolResult, Some(snip.clone()));
+                ev.error_code = Some(snip);
+                ev
             };
-            let mut ev = make_event(EventKind::ToolCall, Some(text));
-            (ev.tool_name, ev.command_family) = (Some(tool), family);
-            let packed = backend.resolve_and_pack(sid, &ctx, ev).await;
-            if let Some(ContextAction::BlockTool { reason, .. }) = packed.actions.into_iter().next()
-            {
+            ev.tool_name = tc.map(|(name, _)| name.into());
+            ev.command_family = cmd
+                .and_then(|s| s.split_whitespace().next())
+                .map(|s| basename(s).unwrap_or_else(|| s.into()));
+            let packed = resolve(ev).await;
+            if pre && let Some(ContextAction::BlockTool { reason, .. }) = packed.actions.first() {
                 let msg = format!("Blocked by Shiyi mandatory rule: {reason}");
                 return if codex {
-                    json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": msg } })
+                    json!({ "hookSpecificOutput": { "hookEventName": event_name, "permissionDecision": "deny", "permissionDecisionReason": msg } })
                 } else {
                     json!({ "decision": "deny", "reason": msg })
                 };
             }
             if let Some(b) = packed.prompt_block {
                 if codex {
-                    return json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "allow", "additionalContext": b } });
+                    output = inject_json(true, event_name, b);
+                    if pre {
+                        output["hookSpecificOutput"]["permissionDecision"] = json!("allow");
+                    }
+                } else {
+                    backend.diagnostics(sid, Some(b));
                 }
-                backend.diagnostics(sid, Some(b));
             }
-            allow
-        }
-        "PostToolUse" => {
-            let err = pick_str(input, &["error"])
-                .filter(|s| !s.trim().is_empty())
-                .map(String::from)
-                .or_else(|| {
-                    codex
-                        .then(|| extract_codex_tool_error(&input["tool_response"]))
-                        .flatten()
-                });
-            let Some(err) = err else { return json!({}) };
-            let snip: String = err.chars().take(400).collect();
-            let mut ev = make_event(EventKind::ToolResult, Some(snip.clone()));
-            ev.error_code = Some(snip);
-            if let Some((n, f, _)) = tool_event_ctx(tc) {
-                (ev.tool_name, ev.command_family) = (Some(n), f);
-            }
-            if let Some(b) = backend.resolve_and_pack(sid, &ctx, ev).await.prompt_block {
-                if codex {
-                    return inject_json(true, "PostToolUse", b);
-                }
-                backend.diagnostics(sid, Some(b));
-            }
-            json!({})
+            output
         }
         _ => json!({}),
     }

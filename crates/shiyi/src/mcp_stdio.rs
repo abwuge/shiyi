@@ -4,35 +4,29 @@ use serde_json::Value;
 
 use crate::{
     backend::{Backend, rpc_error},
-    config::{ClientConfigOverrides, resolve_client_config_with},
+    config::ResolvedClientConfig,
 };
 
-pub async fn serve_stdio_io<F: Fn(&str) -> Option<String>, R: BufRead, W: Write>(
-    overrides: ClientConfigOverrides,
-    env_get: F,
-    mut reader: R,
-    mut writer: W,
+pub async fn serve_stdio_io(
+    cfg: &ResolvedClientConfig,
+    reader: impl BufRead,
+    mut writer: impl Write,
 ) -> Result<(), String> {
-    let cfg = resolve_client_config_with(&overrides, &env_get);
-    let backend = Backend::open(&cfg, cfg.state_dir.clone(), true)?;
-    let mut line = String::new();
-    while reader
-        .read_line(&mut line)
-        .map_err(|e| format!("read stdin: {e}"))?
-        > 0
-    {
-        let trimmed = line.trim();
-        if !trimmed.is_empty() {
-            let resp = match serde_json::from_str::<Value>(trimmed) {
-                Err(e) => Some(rpc_error(None, -32700, format!("parse error: {e}"))),
-                Ok(body) => backend.handle_rpc(body).await,
-            };
-            if let Some(r) = resp {
-                writeln!(writer, "{r}").map_err(|e| format!("write stdout: {e}"))?;
-                writer.flush().map_err(|e| format!("flush stdout: {e}"))?;
-            }
+    let backend = Backend::open(cfg, true)?;
+    for line in reader.lines() {
+        let line = line.map_err(|e| format!("read stdin: {e}"))?;
+        if line.trim().is_empty() {
+            continue;
         }
-        line.clear();
+        let response = match serde_json::from_str::<Value>(&line) {
+            Err(e) => Some(rpc_error(None, -32700, format!("parse error: {e}"))),
+            Ok(body) => backend.handle_rpc(body).await,
+        };
+        if let Some(r) = response {
+            writeln!(writer, "{r}")
+                .and_then(|_| writer.flush())
+                .map_err(|e| format!("write stdout: {e}"))?;
+        }
     }
     Ok(())
 }

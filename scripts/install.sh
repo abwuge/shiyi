@@ -998,59 +998,12 @@ EOF
   fi
 }
 
-codex_hooks_ready() {
-  command -v python3 >/dev/null 2>&1 || return 2
-  python3 - "$BIN_DIR/shiyi" <<'PY'
-import json, signal, subprocess, sys
-
-events = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse")
-pending = {event.lower(): f"{sys.argv[1]} hook --host codex {event}" for event in events}
-server = subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True)
-try:
-    signal.signal(signal.SIGALRM, lambda *_: sys.exit(2))
-    signal.alarm(10)
-    server.stdin.write("""{"id":1,"method":"initialize","params":{"clientInfo":{"name":"shiyi","version":"1"},"capabilities":{"experimentalApi":true}}}
-{"method":"initialized","params":{}}
-{"id":2,"method":"hooks/list","params":{"cwds":[]}}
-""")
-    server.stdin.flush()
-    for line in server.stdout:
-        reply = json.loads(line)
-        if reply.get("id") != 2:
-            continue
-        for hook in reply["result"]["data"][0]["hooks"]:
-            event = hook["eventName"].lower()
-            if (event in pending and hook.get("command") == pending[event]
-                    and hook["enabled"] and hook["trustStatus"] in ("managed", "trusted")):
-                del pending[event]
-        sys.exit(3 if pending else 0)
-    sys.exit(2)
-except (OSError, ValueError, KeyError, IndexError, TypeError):
-    sys.exit(2)
-finally:
-    server.stdin.close()
-    try:
-        server.wait(timeout=1)
-    except subprocess.TimeoutExpired:
-        server.kill()
-        server.wait()
-PY
-}
-
 check_codex_hooks() {
   if ! command -v codex >/dev/null 2>&1; then
     printf 'Codex CLI not found. Review Shiyi hooks in Settings > Hooks.\n' >&2
     return
   fi
-  if codex_hooks_ready; then
-    printf 'All four Shiyi hooks are enabled and trusted in Codex.\n'
-    return
-  elif [ "$?" -eq 3 ]; then
-    printf 'Some Shiyi hooks are missing, disabled or untrusted.\n' >&2
-  else
-    printf 'Could not verify Shiyi hooks with Codex.\n' >&2
-  fi
+  "$BIN_DIR/shiyi" hooks check && return 0
   # With curl | sh, stdin is the script. Codex on macOS needs the actual terminal device.
   if [ -n "${CI:-}" ] || [ ! -t 1 ] || { [ ! -t 0 ] && [ ! -p /dev/stdin ]; } || ! terminal=$(tty <&2); then
     printf 'Review Shiyi hooks with /hooks in Codex or Settings > Hooks.\n' >&2

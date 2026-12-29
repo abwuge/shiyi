@@ -1,9 +1,11 @@
 //! Unified remote/local backend for `shiyi hook` and `shiyi mcp`.
 
-use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
 #[cfg(any(feature = "local", unix))]
-use std::{sync::Arc, time::Instant};
+use std::time::Instant;
+use std::{
+    path::PathBuf,
+    sync::{Mutex, MutexGuard},
+};
 
 use serde_json::{Value, json};
 use shiyi_proto::{EventKind, ResolveContext, ResolveEvent, redact_secrets};
@@ -12,13 +14,9 @@ use shiyi_proto::{EventKind, ResolveContext, ResolveEvent, redact_secrets};
 use reqwest::Client;
 #[cfg(feature = "local")]
 use shiyi_engine::{
-    MemoryEngine,
     mcp::log_resolve_invocation,
-    runtime::{dispatch_mcp, open_runtime},
-    telemetry::InvocationLogger,
+    runtime::{LocalRuntime, dispatch_mcp, open_runtime},
 };
-#[cfg(all(unix, not(feature = "local")))]
-use shiyi_proto::Claim;
 #[cfg(not(feature = "local"))]
 use shiyi_proto::{ContextPlan, TRANSPORT_HEADER, VERSION, VERSION_HEADER};
 #[cfg(not(feature = "local"))]
@@ -28,6 +26,7 @@ use std::{
     env, fs,
     os::unix::{fs::PermissionsExt, process::CommandExt},
     process::{Command, Stdio},
+    sync::Arc,
 };
 #[cfg(all(unix, not(feature = "local")))]
 use tokio::{
@@ -72,6 +71,9 @@ pub fn should_bypass_proxy(base_url: &str) -> bool {
 
 #[cfg(not(feature = "local"))]
 fn build_http(base_url: &str) -> Result<Client, String> {
+    if base_url.is_empty() {
+        return Err("remote server URL is not configured (set SHIYI_URL or --url; install shiyi-local for standalone SQLite mode)".into());
+    }
     let mut b = Client::builder()
         .user_agent(format!("shiyi/{VERSION}"))
         .timeout(Duration::from_secs(30))
@@ -102,19 +104,11 @@ pub struct Backend {
     #[cfg(not(feature = "local"))]
     http: Client,
     #[cfg(not(feature = "local"))]
-    url: String,
-    #[cfg(not(feature = "local"))]
-    token: Option<String>,
-    #[cfg(not(feature = "local"))]
-    resolve_timeout_ms: u64,
-    #[cfg(not(feature = "local"))]
-    tool_sync_secs: u64,
+    config: ResolvedClientConfig,
     #[cfg(all(unix, not(feature = "local")))]
     pub(crate) spawn_relay: bool,
     #[cfg(feature = "local")]
-    engine: Arc<MemoryEngine>,
-    #[cfg(feature = "local")]
-    invocations: Option<Arc<InvocationLogger>>,
+    runtime: LocalRuntime,
     ledger_path: PathBuf,
     ledger: Mutex<ClientLedgerState>,
 }
@@ -122,44 +116,27 @@ pub struct Backend {
 impl Backend {
     pub fn open(
         cfg: &ResolvedClientConfig,
-        state_dir: PathBuf,
         #[cfg_attr(not(feature = "local"), allow(unused_variables))] long_lived: bool,
     ) -> Result<Self, String> {
-        let ledger_path = state_dir.join("ledger.json");
-        let ledger = Mutex::new(ClientLedgerState::load(&ledger_path));
-        #[cfg(not(feature = "local"))]
-        {
-            let url = cfg.url.clone().ok_or(
-                "remote server URL is not configured (set url in ~/.config/shiyi/client.json, SHIYI_URL, or --url; install shiyi-local for standalone SQLite mode)",
-            )?;
-            Ok(Self {
-                http: build_http(&url)?,
-                url,
-                token: cfg.token.clone(),
-                resolve_timeout_ms: cfg.resolve_timeout_ms.unwrap_or(800),
-                tool_sync_secs: cfg.tool_sync_secs.unwrap_or(300).max(5),
-                #[cfg(unix)]
-                spawn_relay: false,
-                ledger_path,
-                ledger,
-            })
-        }
-        #[cfg(feature = "local")]
-        {
-            let rt = open_runtime(
+        let ledger_path = cfg.state_dir.join("ledger.json");
+        Ok(Self {
+            ledger: Mutex::new(ClientLedgerState::load(&ledger_path)),
+            ledger_path,
+            #[cfg(feature = "local")]
+            runtime: open_runtime(
                 &cfg.db_path,
                 &cfg.data_dir,
                 cfg.embedding.clone(),
                 cfg.invocation_log_retention_days,
                 long_lived,
-            )?;
-            Ok(Self {
-                engine: rt.engine,
-                invocations: rt.invocations,
-                ledger_path,
-                ledger,
-            })
-        }
+            )?,
+            #[cfg(not(feature = "local"))]
+            http: build_http(&cfg.url)?,
+            #[cfg(not(feature = "local"))]
+            config: cfg.clone(),
+            #[cfg(all(unix, not(feature = "local")))]
+            spawn_relay: false,
+        })
     }
 
     pub async fn resolve_and_pack(
@@ -174,7 +151,7 @@ impl Backend {
             let l = lock(&self.ledger);
             let fresh = l.tool_rules_fresh(
                 &ctx.scope.namespace,
-                self.tool_sync_secs.saturating_mul(1000),
+                self.config.tool_sync_secs.saturating_mul(1000),
             );
             if event.kind == EventKind::ToolCall && fresh && !l.may_match_tool_call(ctx, &event) {
                 return PackedDelivery::default();
@@ -188,29 +165,21 @@ impl Backend {
             .last_change_seq
             .get_or_insert(lock(&self.ledger).last_change_seq);
         #[cfg(not(feature = "local"))]
-        let res = {
-            let ms = if event.kind == EventKind::Boot {
-                self.resolve_timeout_ms.max(4_000)
-            } else {
-                self.resolve_timeout_ms
-            };
-            self.resolve_remote(ctx, &event, Duration::from_millis(ms))
-                .await
-        };
+        let res = self.resolve_remote(ctx, &event).await;
         #[cfg(feature = "local")]
         let res = {
             let start = Instant::now();
-            let r = self.engine.resolve(ctx, &event);
-            if let Some(logger) = &self.invocations {
+            let r = self.runtime.engine.resolve(ctx, &event);
+            if let Some(logger) = &self.runtime.invocations {
                 log_resolve_invocation(logger, "hook", "local-hook", ctx, &event, start, &r);
             }
-            r.map(|p| (p, None)).map_err(|e| e.to_string())
+            r.ok().map(|p| (p, None))
         };
         let mut ledger = lock(&self.ledger);
         let (plan, server_version, stale) = match res {
-            Ok((plan, ver)) => (plan, ver, false),
-            Err(_) if event.kind == EventKind::Boot => (ledger.cached_boot_plan(), None, true),
-            Err(_) => return PackedDelivery::default(),
+            Some((plan, ver)) => (plan, ver, false),
+            None if event.kind == EventKind::Boot => (ledger.cached_boot_plan(), None, true),
+            None => return PackedDelivery::default(),
         };
         let mut packed = ledger.pack_plan(session_id, ctx, event.kind, &plan, stale);
         packed.server_version = server_version;
@@ -248,8 +217,8 @@ impl Backend {
         }
         #[cfg(feature = "local")]
         dispatch_mcp(
-            self.engine.clone(),
-            self.invocations.clone(),
+            self.runtime.engine.clone(),
+            self.runtime.invocations.clone(),
             "mcp",
             "local-stdio".into(),
             None,
@@ -287,14 +256,14 @@ impl Backend {
     ) -> Result<(Option<Value>, Option<String>), String> {
         let mut req = self
             .http
-            .post(format!("{}/mcp", self.url))
+            .post(format!("{}/mcp", self.config.url))
             .header("Accept", "application/json, text/event-stream")
             .header(TRANSPORT_HEADER, transport)
             .json(body);
         if let Some(t) = req_timeout {
             req = req.timeout(t);
         }
-        if let Some(tok) = &self.token {
+        if let Some(tok) = &self.config.token {
             req = req.bearer_auth(tok);
         }
         let resp = req
@@ -308,15 +277,14 @@ impl Backend {
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
         let text = resp.text().await.unwrap_or_default();
-        let trimmed = text.trim();
-        let val = match status {
-            200..=299 if trimmed.is_empty() => None,
-            200..=299 => Some(
-                serde_json::from_str::<Value>(trimmed)
-                    .map_err(|e| format!("invalid remote mcp response: {e}"))?,
-            ),
-            _ => return Err(format!("remote server returned HTTP {status}: {trimmed}")),
-        };
+        let body = text.trim();
+        if !(200..300).contains(&status) {
+            return Err(format!("remote server returned HTTP {status}: {body}"));
+        }
+        let val = (!body.is_empty())
+            .then(|| serde_json::from_str(body))
+            .transpose()
+            .map_err(|e| format!("invalid remote mcp response: {e}"))?;
         Ok((val, ver))
     }
 
@@ -324,33 +292,32 @@ impl Backend {
         &self,
         ctx: &ResolveContext,
         event: &ResolveEvent,
-        req_timeout: Duration,
-    ) -> Result<(ContextPlan, Option<String>), String> {
+    ) -> Option<(ContextPlan, Option<String>)> {
+        let mut ms = self.config.resolve_timeout_ms;
+        if event.kind == EventKind::Boot {
+            ms = ms.max(4000);
+        }
+        let timeout = Duration::from_millis(ms);
         let rpc = json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": { "name": "memory_resolve", "arguments": { "context": ctx, "event": event } }
         });
-        let resp = 'send: {
-            #[cfg(unix)]
-            if let Some(r) = self.try_relay(&rpc, req_timeout).await {
-                break 'send r;
-            }
-            self.send_mcp_direct(&rpc, "hook", Some(req_timeout)).await
-        };
-        let (val, ver) = resp?;
-        let val = val.ok_or("empty remote resolve response")?;
-        if let Some(err) = val.get("error") {
-            return Err(err.to_string());
+        #[cfg(unix)]
+        let relay = self.try_relay(&rpc, timeout).await;
+        #[cfg(not(unix))]
+        let relay = None;
+        let (val, version) = match relay {
+            Some(reply) => reply,
+            None => self.send_mcp_direct(&rpc, "hook", Some(timeout)).await,
         }
-        if val["result"]["isError"] == true {
-            return Err(val["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap_or("mcp tool error")
-                .into());
+        .ok()?;
+        let mut val = val?;
+        if val.get("error").is_some() || val["result"]["isError"] == true {
+            return None;
         }
-        let plan = serde_json::from_value(val["result"]["structuredContent"].clone())
-            .map_err(|e| format!("decode memory_resolve: {e}"))?;
-        Ok((plan, ver))
+        let content = val.pointer_mut("/result/structuredContent")?.take();
+        let plan = serde_json::from_value(content).ok()?;
+        Some((plan, version))
     }
 }
 
@@ -358,9 +325,7 @@ impl Backend {
 impl Backend {
     async fn sync_tool_rules_bg(&self, ns: &str) -> Result<(), String> {
         let mut l = ClientLedgerState::load(&self.ledger_path);
-        let since = (l.tool_rules_ns == ns)
-            .then_some(l.tool_rules_seq)
-            .flatten();
+        let since = l.tool_rules_seq.filter(|_| l.tool_rules_ns == ns);
         let rpc = json!({ "jsonrpc": "2.0", "id": 1, "method": "shiyi/tool_rules", "params": { "namespace": ns, "last_change_seq": since } });
         let (val, _) = self
             .send_mcp_direct(&rpc, "hook", Some(Duration::from_secs(5)))
@@ -368,9 +333,7 @@ impl Backend {
         if let Some(res) = val.as_ref().and_then(|v| v.get("result"))
             && let Some(seq) = res["change_seq"].as_u64()
         {
-            let rules = res
-                .get("rules")
-                .and_then(|r| serde_json::from_value::<Vec<Claim>>(r.clone()).ok());
+            let rules = serde_json::from_value(res["rules"].clone()).ok();
             l.update_tool_rules(ns, seq, rules);
             l.save(&self.ledger_path);
         }
@@ -395,18 +358,18 @@ impl Backend {
             }
             return None;
         };
-        let mut line =
-            serde_json::to_string(&(&self.url, VERSION, body, req_timeout.as_millis() as u64))
-                .ok()?;
+        let mut line = serde_json::to_string(&(
+            &self.config.url,
+            VERSION,
+            body,
+            req_timeout.as_millis() as u64,
+        ))
+        .ok()?;
         line.push('\n');
         let res: RelayResp = timeout(req_timeout + Duration::from_millis(200), async {
             stream.write_all(line.as_bytes()).await.ok()?;
-            let mut resp = String::new();
-            BufReader::new(&mut stream)
-                .read_line(&mut resp)
-                .await
-                .ok()?;
-            serde_json::from_str(resp.trim()).ok()
+            let mut lines = BufReader::new(stream).lines();
+            serde_json::from_str(&lines.next_line().await.ok()??).ok()
         })
         .await
         .ok()
@@ -426,11 +389,11 @@ pub async fn serve_relay(cfg: &ResolvedClientConfig, idle_timeout: Duration) -> 
     }
     let _ = fs::create_dir_all(&cfg.state_dir);
     let _ = fs::remove_file(&sock);
-    let backend = Arc::new(Backend::open(cfg, cfg.state_dir.clone(), true)?);
+    let backend = Arc::new(Backend::open(cfg, true)?);
     let listener = UnixListener::bind(&sock).map_err(|e| e.to_string())?;
     let _ = fs::set_permissions(&sock, fs::Permissions::from_mode(0o600));
     let (stop, mut last_active) = (Arc::new(Notify::new()), Instant::now());
-    let mut tick = interval(Duration::from_secs(backend.tool_sync_secs));
+    let mut tick = interval(Duration::from_secs(backend.config.tool_sync_secs));
     loop {
         let rem = idle_timeout.saturating_sub(last_active.elapsed());
         if rem.is_zero() {
@@ -454,7 +417,7 @@ pub async fn serve_relay(cfg: &ResolvedClientConfig, idle_timeout: Duration) -> 
                         let mut line = String::new();
                         let Ok(Ok(_)) = timeout(Duration::from_secs(2), BufReader::new(&mut stream).read_line(&mut line)).await else { return };
                         let Ok((u, v, body, ms)) = serde_json::from_str::<(String, String, Value, u64)>(line.trim()) else { return };
-                        if v != VERSION || u != b.url { s.notify_one(); return; }
+                        if v != VERSION || u != b.config.url { s.notify_one(); return; }
                         let out = b.send_mcp_direct(&body, "hook", Some(Duration::from_millis(ms))).await;
                         if is_unauth(&out) { s.notify_one(); }
                         if let Ok(mut enc) = serde_json::to_string(&out) {

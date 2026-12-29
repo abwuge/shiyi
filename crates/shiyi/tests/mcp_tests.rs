@@ -57,8 +57,10 @@ fn seed_rules(db: &std::path::Path) -> Arc<MemoryEngine> {
 async fn remote_config_stdio_prefilter_and_version_check() {
     let dir = tempdir().unwrap();
     let missing_err = serve_stdio_io(
-        ClientConfigOverrides::default(),
-        env_map(&[("SHIYI_CONFIG_DIR", dir.path().to_str().unwrap())]),
+        &resolve_client_config_with(
+            &ClientConfigOverrides::default(),
+            env_map(&[("SHIYI_CONFIG_DIR", dir.path().to_str().unwrap())]),
+        ),
         std::io::Cursor::new(""),
         &mut Vec::new(),
     )
@@ -126,17 +128,13 @@ async fn remote_config_stdio_prefilter_and_version_check() {
     .unwrap();
     let cfg_env = env_map(&[("SHIYI_CONFIG_DIR", cfg_dir.to_str().unwrap())]);
     let composed = resolve_client_config_with(&ClientConfigOverrides::default(), &cfg_env);
-    assert_eq!(
-        composed.url.as_deref(),
-        Some(format!("http://{addr}")).as_deref()
-    );
+    assert_eq!(composed.url, format!("http://{addr}"));
     assert_eq!(
         (composed.token.as_deref(), composed.tool_sync_secs),
-        (Some("tok-v1"), Some(120))
+        (Some("tok-v1"), 120)
     );
 
-    let state_dir = composed.state_dir.clone();
-    let backend = Backend::open(&composed, state_dir.clone(), false).unwrap();
+    let backend = Backend::open(&composed, false).unwrap();
     let boot_ev = ResolveEvent {
         kind: EventKind::Boot,
         ..Default::default()
@@ -181,22 +179,17 @@ async fn remote_config_stdio_prefilter_and_version_check() {
         json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_propose","arguments":{"namespace":"default","actor_role":"user","proposals":[{"reason":"add","op":{"op":"create","draft":{"key":"fact/ping","kind":"fact","source_kind":"user_explicit","title":"Ping","cue":"Ping stored."}}}]}}}).to_string(),
     ].join("\n") + "\n";
     let mut out = Vec::new();
-    serve_stdio_io(
-        ClientConfigOverrides::default(),
-        &cfg_env,
-        std::io::Cursor::new(input),
-        &mut out,
-    )
-    .await
-    .unwrap();
-    let resynced = Backend::open(&composed, state_dir.clone(), false)
+    serve_stdio_io(&composed, std::io::Cursor::new(input), &mut out)
+        .await
+        .unwrap();
+    let resynced = Backend::open(&composed, false)
         .unwrap()
         .resolve_and_pack("s1", &ResolveContext::default(), tc("read_file", "a.rs"))
         .await;
     assert!(resynced.actions.is_empty() && tool_hits.load(Ordering::Relaxed) == 2);
     srv.abort();
 
-    let offline = Backend::open(&composed, state_dir, false)
+    let offline = Backend::open(&composed, false)
         .unwrap()
         .resolve_and_pack("s2", &ResolveContext::default(), boot_ev)
         .await;
@@ -258,18 +251,18 @@ async fn remote_boot_timeout_floor_and_unix_relay_lifecycle() {
 
     let state_dir = dir.path().join("state");
     let cfg = shiyi::config::ResolvedClientConfig {
-        url: Some(format!("http://{addr}")),
+        url: format!("http://{addr}"),
         token: None,
         namespace: "default".into(),
-        resolve_timeout_ms: Some(100),
-        tool_sync_secs: Some(60),
+        resolve_timeout_ms: 100,
+        tool_sync_secs: 60,
         state_dir: state_dir.clone(),
     };
     let boot_ev = ResolveEvent {
         kind: EventKind::Boot,
         ..Default::default()
     };
-    let packed = Backend::open(&cfg, state_dir.clone(), false)
+    let packed = Backend::open(&cfg, false)
         .unwrap()
         .resolve_and_pack("boot-floor-1", &ResolveContext::default(), boot_ev.clone())
         .await;
@@ -288,7 +281,7 @@ async fn remote_boot_timeout_floor_and_unix_relay_lifecycle() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(sock.exists());
-        let via_relay = Backend::open(&cfg, state_dir, false)
+        let via_relay = Backend::open(&cfg, false)
             .unwrap()
             .resolve_and_pack("relay-sess-1", &ResolveContext::default(), boot_ev)
             .await;
@@ -347,8 +340,10 @@ async fn stdio_local_standalone_serves_mcp_tools_embed_config_and_invocations() 
 
     let mut out = Vec::new();
     serve_stdio_io(
-        ClientConfigOverrides::default(),
-        env_map(&[("SHIYI_CONFIG_DIR", dir.path().to_str().unwrap())]),
+        &resolve_client_config_with(
+            &ClientConfigOverrides::default(),
+            env_map(&[("SHIYI_CONFIG_DIR", dir.path().to_str().unwrap())]),
+        ),
         std::io::Cursor::new(input),
         &mut out,
     )

@@ -1,18 +1,21 @@
-#[cfg(all(unix, not(feature = "local")))]
-use std::time::Duration;
-use std::{env, io};
+mod check;
+use std::io;
 
-use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 #[cfg(all(unix, not(feature = "local")))]
-use shiyi::{backend::serve_relay, config::load_client_config};
-use shiyi::{config::ClientConfigOverrides, hook::run_hook, mcp_stdio::serve_stdio_io};
+use shiyi::backend::serve_relay;
+use shiyi::config::{ClientConfigOverrides, load_client_config};
+use shiyi::{hook::run_hook, mcp_stdio::serve_stdio_io};
 use shiyi_proto::{ORGANIZE_SKILL, VERSION};
 
+#[derive(Subcommand)]
+enum Hooks {
+    /// Check whether all four Shiyi hooks are enabled and trusted
+    Check,
+}
+
 #[derive(Parser)]
-#[command(
-    name = "shiyi",
-    about = "Shiyi agent memory client (lifecycle hooks and stdio MCP bridge)"
-)]
+#[command(about, version = format!("{VERSION} ({})", if cfg!(feature = "local") { "local" } else { "remote" }))]
 struct Cli {
     #[command(flatten)]
     overrides: ClientConfigOverrides,
@@ -28,6 +31,9 @@ enum Cmd {
         host: String,
         event: Option<String>,
     },
+    /// Inspect Codex hooks
+    #[command(subcommand)]
+    Hooks(Hooks),
     /// Run a stdio MCP server backed by Shiyi
     Mcp,
     /// Print the built-in memory organization skill (SKILL.md)
@@ -38,38 +44,16 @@ enum Cmd {
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() {
-    let mode = if cfg!(feature = "local") {
-        "local"
-    } else {
-        "remote"
-    };
-    let ver: &'static str = Box::leak(format!("{VERSION} ({mode})").into_boxed_str());
-    let cli = Cli::from_arg_matches(&Cli::command().version(ver).get_matches())
-        .unwrap_or_else(|e| e.exit());
+async fn main() -> Result<(), String> {
+    let cli = Cli::parse();
+    let config = || load_client_config(&cli.overrides);
     match cli.cmd {
+        Cmd::Hooks(Hooks::Check) => check::run().await,
         Cmd::Skill => print!("{ORGANIZE_SKILL}"),
         Cmd::Hook { host, event } => run_hook(&host, event, &cli.overrides).await,
-        Cmd::Mcp => {
-            if let Err(e) = serve_stdio_io(
-                cli.overrides,
-                |k| env::var(k).ok(),
-                io::stdin().lock(),
-                io::stdout().lock(),
-            )
-            .await
-            {
-                eprintln!("shiyi mcp error: {e}");
-                std::process::exit(1);
-            }
-        }
+        Cmd::Mcp => serve_stdio_io(&config(), io::stdin().lock(), io::stdout().lock()).await?,
         #[cfg(all(unix, not(feature = "local")))]
-        Cmd::Relay => {
-            let _ = serve_relay(
-                &load_client_config(&cli.overrides),
-                Duration::from_secs(900),
-            )
-            .await;
-        }
+        Cmd::Relay => serve_relay(&config(), std::time::Duration::from_secs(900)).await?,
     }
+    Ok(())
 }
