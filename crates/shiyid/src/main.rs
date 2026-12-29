@@ -14,11 +14,10 @@ use axum::{
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use shiyi_engine::{
-    DEFAULT_NAMESPACE, MemoryEngine, TRANSPORT_HEADER, VERSION, VERSION_HEADER,
+    DEFAULT_NAMESPACE, TRANSPORT_HEADER, VERSION, VERSION_HEADER,
     embed::EmbeddingConfig,
     retrieve::{active_tool_call_claims, current_change_seq},
-    runtime::{dispatch_mcp, open_runtime},
-    telemetry::InvocationLogger,
+    runtime::{LocalRuntime, RuntimeConfig},
 };
 
 use crate::{
@@ -74,11 +73,9 @@ enum Command {
 }
 
 struct AppState {
-    engine: Arc<MemoryEngine>,
-    invocations: Option<Arc<InvocationLogger>>,
+    runtime: LocalRuntime,
     auth: Arc<AuthGuard>,
     oauth_enabled: bool,
-    embedding_model: Option<String>,
 }
 
 fn non_empty(value: &str) -> Result<String, &'static str> {
@@ -119,22 +116,20 @@ async fn serve(a: ServeArgs) {
         a.embedding_dimensions,
         Some(a.embedding_timeout_ms),
     );
-    let rt = open_runtime(
-        &a.data_dir.join("shiyi.db"),
-        &a.data_dir,
+    let rt = RuntimeConfig {
+        db_path: a.data_dir.join("shiyi.db"),
+        data_dir: a.data_dir,
         embedding,
-        a.invocation_log_retention_days,
-        true,
-    )
+        retention_days: a.invocation_log_retention_days,
+    }
+    .open(true)
     .expect("open shiyid runtime");
     let (oauth_enabled, inv_on) = (oauth.is_some(), rt.invocations.is_some());
     let embed_label = rt.embedding_model.clone();
     let state = Arc::new(AppState {
-        engine: rt.engine,
-        invocations: rt.invocations,
+        runtime: rt,
         auth: Arc::new(AuthGuard::new(token_hash, oauth.clone())),
         oauth_enabled,
-        embedding_model: rt.embedding_model,
     });
     let protected = Router::new()
         .route(
@@ -189,8 +184,8 @@ async fn require_auth(State(s): State<Arc<AppState>>, mut req: Request, next: Ne
 async fn healthz(State(s): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({
         "status": "ok", "service": "shiyid", "version": VERSION, "protocol_version": 1,
-        "oauth_enabled": s.oauth_enabled, "embedding_model": s.embedding_model,
-        "invocation_logging": s.invocations.is_some()
+        "oauth_enabled": s.oauth_enabled, "embedding_model": s.runtime.embedding_model,
+        "invocation_logging": s.runtime.invocations.is_some()
     }))
 }
 
@@ -211,7 +206,7 @@ async fn mcp_post(
         let since = body
             .pointer("/params/last_change_seq")
             .and_then(Value::as_u64);
-        let engine = s.engine.clone();
+        let engine = s.runtime.engine.clone();
         return match tokio::task::spawn_blocking(move || {
             engine.with_reader(|conn| {
                 let seq = current_change_seq(conn, &ns)?;
@@ -237,15 +232,15 @@ async fn mcp_post(
         Some("hook") => "hook",
         _ => "mcp",
     };
-    match dispatch_mcp(
-        s.engine.clone(),
-        s.invocations.clone(),
-        transport,
-        c.caller_id,
-        s.oauth_enabled.then_some(OAUTH_SCOPE),
-        body,
-    )
-    .await
+    match s
+        .runtime
+        .dispatch_mcp(
+            transport,
+            c.caller_id,
+            s.oauth_enabled.then_some(OAUTH_SCOPE),
+            body,
+        )
+        .await
     {
         Ok(Some(v)) => Json(v).into_response(),
         Ok(None) => StatusCode::ACCEPTED.into_response(),

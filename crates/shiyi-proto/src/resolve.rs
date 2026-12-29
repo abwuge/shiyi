@@ -2,36 +2,28 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Claim, ClaimKind, DirectiveLevel, EventKind, Scope, SourceKind};
 
+#[serde_with_macros::skip_serializing_none]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ResolveContext {
     #[serde(default)]
     pub scope: Scope,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_paths: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub l0_token_budget: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_token_budget: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_items: Option<usize>,
 }
 
+#[serde_with_macros::skip_serializing_none]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ResolveEvent {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_id: Option<String>,
     pub kind: EventKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_family: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_change_seq: Option<u64>,
 }
 
@@ -94,4 +86,46 @@ pub struct CoreExplainReport {
     pub query: String,
     pub change_seq: u64,
     pub entries: Vec<CoreExplainEntry>,
+}
+
+impl ResolveEvent {
+    pub fn new(
+        kind: EventKind,
+        name: Option<&str>,
+        command: Option<&str>,
+        text: Option<String>,
+    ) -> Self {
+        let command_family = command
+            .and_then(|s| s.split_whitespace().next())
+            .and_then(|s| std::path::Path::new(s).file_name()?.to_str())
+            .map(String::from);
+        Self {
+            kind,
+            tool_name: name.map(String::from),
+            command_family,
+            error_code: text
+                .as_ref()
+                .filter(|_| kind == EventKind::ToolResult)
+                .cloned(),
+            text,
+            ..Default::default()
+        }
+    }
+
+    pub fn may_match_tool_call(&self, ctx: &ResolveContext, rules: &[Claim]) -> bool {
+        let hay = self.text.as_deref().unwrap_or("").to_ascii_lowercase();
+        let ci = |l: &[String], v: Option<&str>| {
+            l.is_empty() || v.is_some_and(|x| l.iter().any(|a| a.eq_ignore_ascii_case(x)))
+        };
+        rules.iter().any(|r| {
+            let (s, c) = (&r.scope, &r.conditions);
+            s.matches(&ctx.scope)
+                && ci(&c.tools, self.tool_name.as_deref())
+                && ci(&c.command_families, self.command_family.as_deref())
+                && (c.keywords.is_empty()
+                    || c.keywords
+                        .iter()
+                        .any(|k| !k.is_empty() && hay.contains(&k.to_ascii_lowercase())))
+        })
+    }
 }

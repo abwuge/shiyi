@@ -14,15 +14,13 @@ fn default_actor() -> String {
     "agent".to_string()
 }
 
+#[serde_with_macros::skip_serializing_none]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
     #[serde(default = "default_namespace")]
     pub namespace: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
 }
 
@@ -37,93 +35,68 @@ impl Default for Scope {
     }
 }
 
-macro_rules! impl_as_str {
-    ($ty:ident, $( $var:ident => $s:literal ),+ $(,)?) => {
+// The wire name is shared by Serde, SQLite and human-readable diagnostics.
+macro_rules! wire_enum {
+    ($ty:ident $(, $derive:ident)* { $($(#[$attr:meta])* $variant:ident $(= $id:literal)? => $name:literal),+ $(,)? }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize $(, $derive)*)]
+        pub enum $ty {
+            $($(#[$attr])* #[serde(rename = $name)] $variant $(= $id)?),+
+        }
+
         impl $ty {
             pub fn as_str(self) -> &'static str {
-                match self { $( Self::$var => $s ),+ }
+                match self { $(Self::$variant => $name),+ }
             }
         }
     };
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SourceKind {
-    UntrustedRepo = 1,
-    AutonomousExtract = 2,
-    AuthorizedMaintainer = 3,
-    UserExplicit = 4,
-}
-impl_as_str!(SourceKind,
-    UntrustedRepo => "untrusted_repo",
-    AutonomousExtract => "autonomous_extract",
-    AuthorizedMaintainer => "authorized_maintainer",
-    UserExplicit => "user_explicit",
-);
+wire_enum! { SourceKind, PartialOrd, Ord {
+    UntrustedRepo = 1 => "untrusted_repo",
+    AutonomousExtract = 2 => "autonomous_extract",
+    AuthorizedMaintainer = 3 => "authorized_maintainer",
+    UserExplicit = 4 => "user_explicit",
+}}
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DirectiveLevel {
+wire_enum! { DirectiveLevel, Default, PartialOrd, Ord {
     #[default]
-    Normal = 1,
-    MandatoryBlock = 2,
-}
-impl_as_str!(DirectiveLevel, Normal => "normal", MandatoryBlock => "mandatory_block");
+    Normal = 1 => "normal",
+    MandatoryBlock = 2 => "mandatory_block",
+}}
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClaimKind {
-    Rule,
-    Preference,
+wire_enum! { ClaimKind, Default {
+    Rule => "rule",
+    Preference => "preference",
     #[default]
-    Fact,
-    Troubleshooting,
-    Decision,
-    Episode,
-}
-impl_as_str!(ClaimKind,
-    Rule => "rule", Preference => "preference", Fact => "fact",
-    Troubleshooting => "troubleshooting", Decision => "decision", Episode => "episode",
-);
+    Fact => "fact",
+    Troubleshooting => "troubleshooting",
+    Decision => "decision",
+    Episode => "episode",
+}}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClaimStatus {
-    Active,
-    Superseded,
-    Conflicted,
-    Archived,
-    Revoked,
-    Purged,
-}
-impl_as_str!(ClaimStatus,
-    Active => "active", Superseded => "superseded", Conflicted => "conflicted",
-    Archived => "archived", Revoked => "revoked", Purged => "purged",
-);
+wire_enum! { ClaimStatus {
+    Active => "active",
+    Superseded => "superseded",
+    Conflicted => "conflicted",
+    Archived => "archived",
+    Revoked => "revoked",
+    Purged => "purged",
+}}
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ActorRole {
-    User,
+wire_enum! { ActorRole, Default {
+    User => "user",
     #[default]
-    Agent,
-    Organizer,
-}
-impl_as_str!(ActorRole, User => "user", Agent => "agent", Organizer => "organizer");
+    Agent => "agent",
+    Organizer => "organizer",
+}}
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EventKind {
-    Boot,
+wire_enum! { EventKind, Default {
+    Boot => "boot",
     #[default]
-    UserMessage,
-    ToolCall,
-    ToolResult,
-}
-impl_as_str!(EventKind,
-    Boot => "boot", UserMessage => "user_message", ToolCall => "tool_call", ToolResult => "tool_result",
-);
+    UserMessage => "user_message",
+    ToolCall => "tool_call",
+    ToolResult => "tool_result",
+}}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conditions {
@@ -168,9 +141,9 @@ pub struct Claim {
     pub updated_by: String,
 }
 
+#[serde_with_macros::skip_serializing_none]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimDraft {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     #[serde(default)]
     pub scope: Scope,
@@ -187,10 +160,10 @@ pub struct ClaimDraft {
     pub conditions: Conditions,
     #[serde(default = "default_priority")]
     pub priority: i32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_until_ms: Option<i64>,
 }
 
+#[serde_with_macros::skip_serializing_none]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ProposalOp {
@@ -199,39 +172,27 @@ pub enum ProposalOp {
     },
     Update {
         claim_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_rev: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         cue: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         body: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<Scope>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         conditions: Option<Conditions>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         directive_level: Option<DirectiveLevel>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         priority: Option<i32>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         valid_until_ms: Option<i64>,
     },
     Supersede {
         old_claim_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_rev: Option<u64>,
         draft: ClaimDraft,
     },
     Archive {
         claim_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_rev: Option<u64>,
     },
     Revoke {
         claim_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_rev: Option<u64>,
     },
     Link {
@@ -248,23 +209,19 @@ pub struct ProposalInput {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProposalVerdict {
-    Accepted,
-    Rejected,
-    Deferred,
-}
-impl_as_str!(ProposalVerdict, Accepted => "accepted", Rejected => "rejected", Deferred => "deferred");
+wire_enum! { ProposalVerdict {
+    Accepted => "accepted",
+    Rejected => "rejected",
+    Deferred => "deferred",
+}}
 
+#[serde_with_macros::skip_serializing_none]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProposalOutcome {
     pub proposal_id: String,
     pub verdict: ProposalVerdict,
     pub reason: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rev: Option<u64>,
 }
 
@@ -313,4 +270,13 @@ pub struct MaintainReport {
 pub struct ClaimDetail {
     pub claim: Claim,
     pub relations: Vec<(String, String)>,
+}
+
+impl Scope {
+    pub fn matches(&self, request: &Scope) -> bool {
+        self.namespace == request.namespace
+            && (self.project.is_none() || self.project == request.project)
+            && (self.workspace.is_none() || self.workspace == request.workspace)
+            && (self.agent.is_none() || self.agent == request.agent)
+    }
 }

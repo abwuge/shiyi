@@ -27,32 +27,10 @@ pub(crate) fn scope_is_wider_than(next: &Scope, other: &Scope) -> bool {
             })
 }
 
-fn scope_matches_request(claim: &Scope, req: &Scope) -> bool {
-    claim.namespace == req.namespace
-        && scope_fields(claim)
-            .into_iter()
-            .zip(scope_fields(req))
-            .all(|(c, r)| c.as_ref().is_none_or(|v| r.as_deref() == Some(v.as_str())))
+fn parse_enum<T: serde::de::DeserializeOwned>(value: String, fallback: T) -> T {
+    let name = serde::de::value::StringDeserializer::<serde::de::value::Error>::new(value);
+    T::deserialize(name).unwrap_or(fallback)
 }
-
-macro_rules! parse_enum {
-    ($fn:ident, $ty:ident, $def:ident, $( $s:literal => $var:ident ),+ $(,)?) => {
-        fn $fn(s: &str) -> $ty { match s { $( $s => $ty::$var, )+ _ => $ty::$def } }
-    };
-}
-parse_enum!(parse_claim_kind, ClaimKind, Fact,
-    "rule" => Rule, "preference" => Preference, "troubleshooting" => Troubleshooting,
-    "decision" => Decision, "episode" => Episode,
-);
-parse_enum!(parse_claim_status, ClaimStatus, Archived,
-    "active" => Active, "superseded" => Superseded, "conflicted" => Conflicted,
-    "revoked" => Revoked, "purged" => Purged,
-);
-parse_enum!(parse_source_kind, SourceKind, AutonomousExtract,
-    "untrusted_repo" => UntrustedRepo, "authorized_maintainer" => AuthorizedMaintainer,
-    "user_explicit" => UserExplicit,
-);
-parse_enum!(parse_directive_level, DirectiveLevel, Normal, "mandatory_block" => MandatoryBlock);
 
 pub const CLAIM_SELECT_COLS: &str = "id, key, scope_json, kind, status, source_kind, \
     directive_level, title, cue, body, conditions_json, priority, \
@@ -67,10 +45,10 @@ pub fn row_to_claim(row: &rusqlite::Row<'_>) -> rusqlite::Result<Claim> {
         id: row.get(0)?,
         key: row.get(1)?,
         scope: serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or_default(),
-        kind: parse_claim_kind(&row.get::<_, String>(3)?),
-        status: parse_claim_status(&row.get::<_, String>(4)?),
-        source_kind: parse_source_kind(&row.get::<_, String>(5)?),
-        directive_level: parse_directive_level(&row.get::<_, String>(6)?),
+        kind: parse_enum(row.get(3)?, ClaimKind::Fact),
+        status: parse_enum(row.get(4)?, ClaimStatus::Archived),
+        source_kind: parse_enum(row.get(5)?, SourceKind::AutonomousExtract),
+        directive_level: parse_enum(row.get(6)?, DirectiveLevel::Normal),
         title: row.get(7)?,
         cue: row.get(8)?,
         body: row.get(9)?,
@@ -161,7 +139,7 @@ pub fn evaluate_claim_match(
         }
     };
     rec(
-        scope_matches_request(&claim.scope, &ctx.scope),
+        claim.scope.matches(&ctx.scope),
         "scope_match".into(),
         "scope_mismatch".into(),
     );
@@ -260,7 +238,7 @@ pub fn fetch_changes_since(
                 key: r.get(2)?,
                 rev: r.get::<_, i64>(3)? as u64,
                 kind: r.get(4)?,
-                directive_level: parse_directive_level(&r.get::<_, String>(5)?),
+                directive_level: parse_enum(r.get(5)?, DirectiveLevel::Normal),
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;

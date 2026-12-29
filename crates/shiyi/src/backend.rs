@@ -1,7 +1,5 @@
 //! Unified remote/local backend for `shiyi hook` and `shiyi mcp`.
 
-#[cfg(any(feature = "local", unix))]
-use std::time::Instant;
 use std::{
     path::PathBuf,
     sync::{Mutex, MutexGuard},
@@ -13,10 +11,7 @@ use shiyi_proto::{EventKind, ResolveContext, ResolveEvent, redact_secrets};
 #[cfg(not(feature = "local"))]
 use reqwest::Client;
 #[cfg(feature = "local")]
-use shiyi_engine::{
-    mcp::log_resolve_invocation,
-    runtime::{LocalRuntime, dispatch_mcp, open_runtime},
-};
+use shiyi_engine::runtime::LocalRuntime;
 #[cfg(not(feature = "local"))]
 use shiyi_proto::{ContextPlan, TRANSPORT_HEADER, VERSION, VERSION_HEADER};
 #[cfg(not(feature = "local"))]
@@ -27,6 +22,7 @@ use std::{
     os::unix::{fs::PermissionsExt, process::CommandExt},
     process::{Command, Stdio},
     sync::Arc,
+    time::Instant,
 };
 #[cfg(all(unix, not(feature = "local")))]
 use tokio::{
@@ -123,13 +119,7 @@ impl Backend {
             ledger: Mutex::new(ClientLedgerState::load(&ledger_path)),
             ledger_path,
             #[cfg(feature = "local")]
-            runtime: open_runtime(
-                &cfg.db_path,
-                &cfg.data_dir,
-                cfg.embedding.clone(),
-                cfg.invocation_log_retention_days,
-                long_lived,
-            )?,
+            runtime: cfg.runtime.open(long_lived)?,
             #[cfg(not(feature = "local"))]
             http: build_http(&cfg.url)?,
             #[cfg(not(feature = "local"))]
@@ -149,14 +139,13 @@ impl Backend {
         #[cfg(not(feature = "local"))]
         {
             let l = lock(&self.ledger);
-            let fresh = l.tool_rules_fresh(
-                &ctx.scope.namespace,
-                self.config.tool_sync_secs.saturating_mul(1000),
-            );
-            if event.kind == EventKind::ToolCall && fresh && !l.may_match_tool_call(ctx, &event) {
+            let ttl = self.config.tool_sync_secs.saturating_mul(1000);
+            let fresh = l.tool_rules_fresh(&ctx.scope.namespace, ttl);
+            let tool = event.kind == EventKind::ToolCall;
+            if tool && fresh && !event.may_match_tool_call(ctx, &l.tool_rules) {
                 return PackedDelivery::default();
             }
-            if fresh || (event.kind != EventKind::ToolCall && l.last_change_seq > 0) {
+            if fresh || (!tool && l.last_change_seq > 0) {
                 event.last_change_seq.get_or_insert(l.last_change_seq);
             }
         }
@@ -167,14 +156,11 @@ impl Backend {
         #[cfg(not(feature = "local"))]
         let res = self.resolve_remote(ctx, &event).await;
         #[cfg(feature = "local")]
-        let res = {
-            let start = Instant::now();
-            let r = self.runtime.engine.resolve(ctx, &event);
-            if let Some(logger) = &self.runtime.invocations {
-                log_resolve_invocation(logger, "hook", "local-hook", ctx, &event, start, &r);
-            }
-            r.ok().map(|p| (p, None))
-        };
+        let res = self
+            .runtime
+            .resolve_hook(ctx, &event)
+            .ok()
+            .map(|p| (p, None));
         let mut ledger = lock(&self.ledger);
         let (plan, server_version, stale) = match res {
             Some((plan, ver)) => (plan, ver, false),
@@ -216,16 +202,10 @@ impl Backend {
             }
         }
         #[cfg(feature = "local")]
-        dispatch_mcp(
-            self.runtime.engine.clone(),
-            self.runtime.invocations.clone(),
-            "mcp",
-            "local-stdio".into(),
-            None,
-            body,
-        )
-        .await
-        .unwrap_or_else(|e| Some(rpc_error(None, -32000, e)))
+        self.runtime
+            .dispatch_mcp("mcp", "local-stdio".into(), None, body)
+            .await
+            .unwrap_or_else(|e| Some(rpc_error(None, -32000, e)))
     }
 
     pub fn diagnostics(&self, session_id: &str, push: Option<String>) -> Vec<String> {
@@ -358,13 +338,8 @@ impl Backend {
             }
             return None;
         };
-        let mut line = serde_json::to_string(&(
-            &self.config.url,
-            VERSION,
-            body,
-            req_timeout.as_millis() as u64,
-        ))
-        .ok()?;
+        let ms = req_timeout.as_millis() as u64;
+        let mut line = serde_json::to_string(&(&self.config.url, VERSION, body, ms)).ok()?;
         line.push('\n');
         let res: RelayResp = timeout(req_timeout + Duration::from_millis(200), async {
             stream.write_all(line.as_bytes()).await.ok()?;

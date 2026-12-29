@@ -314,9 +314,9 @@ async fn stdio_local_standalone_serves_mcp_tools_embed_config_and_invocations() 
             ("SHIYI_EMBEDDING_MODEL", "m"),
         ]),
     );
-    assert_eq!(cfg.db_path, db);
-    assert_eq!(cfg.embedding.as_ref().unwrap().model, "m");
-    assert_eq!(cfg.invocation_log_retention_days, 30);
+    assert_eq!(cfg.runtime.db_path, db);
+    assert_eq!(cfg.runtime.embedding.as_ref().unwrap().model, "m");
+    assert_eq!(cfg.runtime.retention_days, 30);
 
     let input = [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}).to_string(),

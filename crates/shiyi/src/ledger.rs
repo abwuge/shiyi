@@ -1,24 +1,16 @@
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::Path,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{collections::BTreeMap, fs, path::Path, time::UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use shiyi_proto::{
     Claim, ContextAction, ContextPlan, DEFAULT_TOTAL_TOKEN_BUDGET, DirectiveLevel, EventKind,
-    PlannedItem, ResolveContext, ResolveEvent, estimate_tokens,
+    PlannedItem, ResolveContext, estimate_tokens,
 };
 use uuid::Uuid;
 
 const MAX_TRACKED_SESSIONS: usize = 64;
 
 pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+    UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64
 }
 
 #[derive(Default)]
@@ -99,11 +91,8 @@ impl ClientLedgerState {
             }
         }
         if !stale_cache {
-            self.update_tool_rules(
-                &ctx.scope.namespace,
-                plan.change_seq,
-                plan.tool_rules.clone(),
-            );
+            let rules = plan.tool_rules.clone();
+            self.update_tool_rules(&ctx.scope.namespace, plan.change_seq, rules);
         }
         let delivered = self.sessions.entry(session_id.into()).or_default();
         let (mut lines, mut delivered_ids, mut truncated_ids) =
@@ -120,13 +109,14 @@ impl ClientLedgerState {
             if delivered.get(&item.claim_id) == Some(&item.rev) && !re_remind {
                 continue;
             }
-            let line = format!(
-                "- [{} | {}] {}: {}",
-                item.kind.as_str(),
-                item.key,
-                item.title,
-                item.cue
-            );
+            let PlannedItem {
+                kind,
+                key,
+                title,
+                cue,
+                ..
+            } = item;
+            let line = format!("- [{} | {key}] {title}: {cue}", kind.as_str());
             let (remaining, est) = if item.is_boot {
                 (&mut boot, item.estimated_tokens)
             } else {
@@ -177,24 +167,5 @@ impl ClientLedgerState {
             && self.tool_rules_ns == ns
             && self.tool_rules_synced_ms > 0
             && now_ms().saturating_sub(self.tool_rules_synced_ms) < ttl_ms
-    }
-
-    pub fn may_match_tool_call(&self, ctx: &ResolveContext, ev: &ResolveEvent) -> bool {
-        let hay = ev.text.as_deref().unwrap_or("").to_ascii_lowercase();
-        let ci = |l: &[String], v: Option<&str>| {
-            l.is_empty() || v.is_some_and(|x| l.iter().any(|a| a.eq_ignore_ascii_case(x)))
-        };
-        self.tool_rules.iter().any(|r| {
-            let (s, c) = (&r.scope, &r.conditions);
-            (s.project.is_none() || s.project == ctx.scope.project)
-                && (s.workspace.is_none() || s.workspace == ctx.scope.workspace)
-                && (s.agent.is_none() || s.agent == ctx.scope.agent)
-                && ci(&c.tools, ev.tool_name.as_deref())
-                && ci(&c.command_families, ev.command_family.as_deref())
-                && (c.keywords.is_empty()
-                    || c.keywords
-                        .iter()
-                        .any(|k| !k.is_empty() && hay.contains(&k.to_ascii_lowercase())))
-        })
     }
 }

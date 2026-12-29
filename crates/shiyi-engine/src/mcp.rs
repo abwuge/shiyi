@@ -15,24 +15,27 @@ use crate::{
 const MCP_INSTRUCTIONS: &str = include_str!("../assets/mcp_instructions.md");
 static TOOL_SCHEMAS: OnceLock<Vec<Value>> = OnceLock::new();
 
-pub fn log_resolve_invocation(
-    logger: &InvocationLogger,
-    transport: &str,
-    caller_id: &str,
-    ctx: &ResolveContext,
-    event: &ResolveEvent,
-    start: Instant,
-    res: &crate::Result<ContextPlan>,
-) {
-    let mut rec = InvocationRecord {
-        transport: transport.into(),
-        operation: "memory_resolve".into(),
-        caller_id: caller_id.into(),
-        latency_ms: start.elapsed().as_millis() as u64,
-        ..InvocationRecord::default()
-    };
-    fill_resolve_record(&mut rec, ctx, event, res);
-    logger.record(rec);
+impl crate::runtime::LocalRuntime {
+    pub fn resolve_hook(
+        &self,
+        ctx: &ResolveContext,
+        event: &ResolveEvent,
+    ) -> crate::Result<ContextPlan> {
+        let start = Instant::now();
+        let result = self.engine.resolve(ctx, event);
+        if let Some(logger) = &self.invocations {
+            let mut rec = InvocationRecord {
+                transport: "hook".into(),
+                operation: "memory_resolve".into(),
+                caller_id: "local-hook".into(),
+                latency_ms: start.elapsed().as_millis() as u64,
+                ..InvocationRecord::default()
+            };
+            fill_resolve_record(&mut rec, ctx, event, &result);
+            logger.record(rec);
+        }
+        result
+    }
 }
 
 fn fill_resolve_record(

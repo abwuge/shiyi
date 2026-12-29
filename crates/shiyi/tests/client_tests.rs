@@ -43,11 +43,13 @@ async fn client_ledger_deduplicates_sessions_and_enforces_token_budget() {
         .unwrap();
     let claim_id = batch.outcomes[0].claim_id.clone().unwrap();
     let cfg = ResolvedClientConfig {
-        db_path,
-        data_dir: dir.path().to_path_buf(),
+        runtime: shiyi_engine::runtime::RuntimeConfig {
+            db_path,
+            data_dir: dir.path().to_path_buf(),
+            embedding: None,
+            retention_days: 0,
+        },
         namespace: "default".into(),
-        embedding: None,
-        invocation_log_retention_days: 0,
         state_dir: dir.path().join("state"),
     };
     let backend = Backend::open(&cfg, false).unwrap();
