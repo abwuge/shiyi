@@ -1,4 +1,4 @@
-use std::{env, fs, path::PathBuf};
+use std::{env, path::PathBuf};
 
 use serde_json::Value;
 #[cfg(feature = "local")]
@@ -56,10 +56,7 @@ pub fn resolve_client_config_with<F: Fn(&str) -> Option<String>>(
         _ => env::temp_dir().join("shiyi"),
     };
     let path_or = |v: Option<String>, f| v.map_or_else(|| base.join(f), PathBuf::from);
-    let file: Value = fs::read(path_or(ev("SHIYI_CONFIG"), "client.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(Value::Null);
+    let file = crate::read_json(&path_or(ev("SHIYI_CONFIG"), "client.json")).unwrap_or(Value::Null);
     let get = |ek, jk| ev(ek).or_else(|| clean(file[jk].as_str().map(String::from)));
     let number = |ek: &str, jk: &str| {
         ev(ek)

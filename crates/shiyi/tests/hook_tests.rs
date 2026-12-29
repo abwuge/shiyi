@@ -38,7 +38,7 @@ fn seed_hook_claims(db: &Path, block_tool: &str) {
         "namespace": "default", "actor_role": "user", "actor_id": "hxwu",
         "proposals": [
             { "reason": "seed", "op": { "op": "create", "draft": { "key": "shiyi/boot", "scope": { "project": "shiyi" }, "kind": "rule", "source_kind": "user_explicit", "priority": 5, "title": "MITNC license", "cue": "Use MITNC-1.0 for this repository.", "conditions": { "always_boot": true, "keywords": ["license"] } }}},
-            { "reason": "seed", "op": { "op": "create", "draft": { "key": "shiyi/no-rm", "scope": { "project": "shiyi" }, "kind": "rule", "source_kind": "user_explicit", "directive_level": "mandatory_block", "priority": 1, "title": "Block rm -rf", "cue": "Never execute rm -rf /.", "conditions": { "event_kinds": ["tool_call"], "tools": [block_tool], "keywords": ["rm -rf /"] } }}},
+            { "reason": "seed", "op": { "op": "create", "draft": { "key": "shiyi/no-rm", "scope": { "project": "shiyi" }, "kind": "rule", "source_kind": "user_explicit", "directive_level": "mandatory_block", "priority": 1, "title": "Block rm -rf", "cue": "Never execute rm -rf /.", "conditions": { "event_kinds": ["tool_call"], "tools": [block_tool], "command_families": ["rm"], "keywords": ["rm -rf /"] } }}},
             { "reason": "seed", "op": { "op": "create", "draft": { "key": "sqlite/busy-lock", "scope": { "project": "shiyi" }, "kind": "troubleshooting", "source_kind": "autonomous_extract", "priority": 20, "title": "SQLITE_BUSY check", "cue": "Check whether another process holds a WAL write lock.", "conditions": { "event_kinds": ["tool_result"], "error_codes": ["SQLITE_BUSY"] } }}}
         ]
     }))
@@ -88,7 +88,7 @@ fn antigravity_hooks_handle_boot_block_diagnostics_and_noise_suppression() {
         &db,
         &[],
         "PreToolUse",
-        &json!({ "conversationId": "conv-1", "workspacePaths": ["/tmp/shiyi"], "artifactDirectoryPath": art_s, "toolCall": { "name": "run_command", "args": { "CommandLine": "rm -rf /" } } }),
+        &json!({ "conversationId": "conv-1", "workspacePaths": ["/tmp/shiyi"], "artifactDirectoryPath": art_s, "toolCall": { "name": "run_command", "args": { "CommandLine": "/bin/rm -rf /" } } }),
     );
     assert_eq!(denied["decision"], "deny");
 

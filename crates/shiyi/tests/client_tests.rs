@@ -52,7 +52,7 @@ async fn client_ledger_deduplicates_sessions_and_enforces_token_budget() {
         namespace: "default".into(),
         state_dir: dir.path().join("state"),
     };
-    let backend = Backend::open(&cfg, false).unwrap();
+    let mut backend = Backend::open(&cfg, false).unwrap();
 
     let ctx = ResolveContext::default();
     let first = backend

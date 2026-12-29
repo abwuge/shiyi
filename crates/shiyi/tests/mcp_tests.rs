@@ -134,7 +134,7 @@ async fn remote_config_stdio_prefilter_and_version_check() {
         (Some("tok-v1"), 120)
     );
 
-    let backend = Backend::open(&composed, false).unwrap();
+    let mut backend = Backend::open(&composed, false).unwrap();
     let boot_ev = ResolveEvent {
         kind: EventKind::Boot,
         ..Default::default()

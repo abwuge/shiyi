@@ -27,7 +27,7 @@ pub(super) fn parse<'a>(event: Option<&'a str>, v: &'a Value) -> Option<Request<
     })
 }
 
-fn render(backend: &Backend, req: &Request, result: Delivery) -> Value {
+fn render(backend: &mut Backend, req: &Request, result: Delivery) -> Value {
     let sid = req.sid;
     let mut blocks = match (req.kind, result) {
         (_, Err(reason)) => return json!({"decision":"deny","reason":reason}),
@@ -54,7 +54,7 @@ fn render(backend: &Backend, req: &Request, result: Delivery) -> Value {
 pub(super) fn check() -> io::Result<Vec<String>> {
     let home = env::home_dir().ok_or_else(|| io::Error::other("missing home directory"))?;
     let path = home.join(".gemini/config/plugins/shiyi/hooks.json");
-    let file: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    let file: Value = crate::read_json(&path)?;
     let mut pending = vec![];
     for (event, commands) in expected(TEMPLATE, "shiyi-memory")? {
         let group = &file["shiyi-memory"][&event][0];

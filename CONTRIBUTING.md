@@ -15,6 +15,8 @@ Keep the limits intact. Reduce LOC by removing duplication, simplifying designs,
 | `crates/shiyi` | Agent client (`shiyi`): lifecycle hooks and stdio MCP bridge in thin remote (default, zero SQLite) or standalone local SQLite builds |
 | `crates/shiyid` | Centralized Streamable HTTP MCP server (`shiyid`): `/mcp`, Bearer auth, and OAuth 2.1 + PKCE + DCR |
 
+Hook adapters in `shiyi` translate host payloads into `ResolveEvent`, including the command family and error snippet. The client ledger checks cached tool rules before a remote request. Both the client and engine use `Scope::matches` from `shiyi-proto` for scope comparisons.
+
 ### Documentation Sync Gate
 
 CI enforces (`docs-sync`) that any push or pull request modifying source files (`crates/`, `scripts/`, `clients/`, `migrations/`, `Cargo.toml`, or `Dockerfile`, excluding `*.md`) also updates at least one Markdown (`*.md`) file so documentation stays aligned with code changes.

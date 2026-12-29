@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fs, path::Path, time::UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use shiyi_proto::{
     Claim, ContextAction, ContextPlan, DEFAULT_TOTAL_TOKEN_BUDGET, DirectiveLevel, EventKind,
-    PlannedItem, ResolveContext, estimate_tokens,
+    PlannedItem, ResolveContext, ResolveEvent, estimate_tokens,
 };
 use uuid::Uuid;
 
@@ -38,10 +38,7 @@ pub struct ClientLedgerState {
 
 impl ClientLedgerState {
     pub fn load(path: &Path) -> Self {
-        fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        crate::read_json(path).unwrap_or_default()
     }
 
     pub fn save(&self, path: &Path) {
@@ -109,14 +106,8 @@ impl ClientLedgerState {
             if delivered.get(&item.claim_id) == Some(&item.rev) && !re_remind {
                 continue;
             }
-            let PlannedItem {
-                kind,
-                key,
-                title,
-                cue,
-                ..
-            } = item;
-            let line = format!("- [{} | {key}] {title}: {cue}", kind.as_str());
+            let kind = item.kind.as_str();
+            let line = format!("- [{kind} | {}] {}: {}", item.key, item.title, item.cue);
             let (remaining, est) = if item.is_boot {
                 (&mut boot, item.estimated_tokens)
             } else {
@@ -159,6 +150,23 @@ impl ClientLedgerState {
             required: boot.cloned().collect(),
             ..Default::default()
         }
+    }
+
+    pub fn may_match_tool_call(&self, ctx: &ResolveContext, event: &ResolveEvent) -> bool {
+        let text = event.text.as_deref().unwrap_or("").to_ascii_lowercase();
+        let matches = |list: &[String], value: Option<&str>| {
+            list.is_empty() || value.is_some_and(|v| list.iter().any(|s| s.eq_ignore_ascii_case(v)))
+        };
+        self.tool_rules.iter().any(|rule| {
+            let c = &rule.conditions;
+            rule.scope.matches(&ctx.scope)
+                && matches(&c.tools, event.tool_name.as_deref())
+                && matches(&c.command_families, event.command_family.as_deref())
+                && (c.keywords.is_empty()
+                    || c.keywords
+                        .iter()
+                        .any(|k| !k.is_empty() && text.contains(&k.to_ascii_lowercase())))
+        })
     }
 
     pub fn tool_rules_fresh(&self, ns: &str, ttl_ms: u64) -> bool {

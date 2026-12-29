@@ -13,3 +13,7 @@ pub mod config;
 pub mod hook;
 pub mod ledger;
 pub mod mcp_stdio;
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> std::io::Result<T> {
+    Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+}

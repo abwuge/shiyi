@@ -35,14 +35,13 @@ pub async fn run_hook(host: Host, event: Option<String>, overrides: &ClientConfi
         Host::Antigravity => antigravity::parse(event, &input),
     };
     let out = match (request, Backend::open(&cfg, false)) {
-        #[allow(unused_mut)]
         (Some(req), Ok(mut backend)) => {
             #[cfg(all(unix, not(feature = "local")))]
             if overrides.url.is_none() && overrides.token.is_none() {
                 backend.spawn_relay = true;
             }
-            let result = req.resolve(&backend, cfg.namespace, &input).await;
-            (req.render)(&backend, &req, result)
+            let result = req.resolve(&mut backend, cfg.namespace, &input).await;
+            (req.render)(&mut backend, &req, result)
         }
         (_, Err(e)) => {
             eprintln!("shiyi hook: {e}");
@@ -62,7 +61,7 @@ struct Request<'a> {
     tool: Option<&'a str>,
     args: &'a Value,
     message: Option<String>,
-    render: fn(&Backend, &Request, Delivery) -> Value,
+    render: fn(&mut Backend, &Request, Delivery) -> Value,
 }
 
 fn clean_hook_query(text: &str) -> String {
@@ -73,7 +72,7 @@ fn clean_hook_query(text: &str) -> String {
 type Delivery = Result<Option<String>, String>;
 
 impl Request<'_> {
-    async fn resolve(&self, backend: &Backend, namespace: String, input: &Value) -> Delivery {
+    async fn resolve(&self, backend: &mut Backend, namespace: String, input: &Value) -> Delivery {
         let args = self.args;
         let roots = self.roots.as_array().into_iter().flatten();
         let mut paths: Vec<_> = roots.filter_map(Value::as_str).collect();
@@ -81,12 +80,12 @@ impl Request<'_> {
             paths.extend(pick_str(input, &["cwd"]));
         }
         let ws = paths.iter().find(|p| !p.is_empty()).copied();
-        let project = ws.and_then(|s| Path::new(s).file_name()?.to_str());
+        let basename = |s: &str| Path::new(s).file_name()?.to_str().map(String::from);
         paths.extend(pick_str(args, &["Path", "path", "TargetFile", "file_path"]));
         let ctx = ResolveContext {
             scope: Scope {
                 namespace,
-                project: project.map(String::from),
+                project: ws.and_then(basename),
                 workspace: ws.map(String::from),
                 agent: Some(self.agent.into()),
             },
@@ -110,7 +109,15 @@ impl Request<'_> {
         if kind == UserMessage && text.as_deref() == Some("") {
             return Ok(None);
         }
-        let ev = ResolveEvent::new(kind, self.tool, cmd, text);
+        let command = cmd.and_then(|s| s.split_whitespace().next());
+        let ev = ResolveEvent {
+            kind,
+            tool_name: self.tool.map(String::from),
+            command_family: command.and_then(basename),
+            error_code: text.as_ref().filter(|_| kind == ToolResult).cloned(),
+            text,
+            ..Default::default()
+        };
         let packed = backend.resolve_and_pack(self.sid, &ctx, ev).await;
         if kind == ToolCall
             && let Some(ContextAction::BlockTool { reason, .. }) = packed.actions.first()

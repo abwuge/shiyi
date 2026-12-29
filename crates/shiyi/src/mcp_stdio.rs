@@ -1,11 +1,7 @@
 use std::io::{BufRead, Write};
 
-use serde_json::Value;
-
-use crate::{
-    backend::{Backend, rpc_error},
-    config::ResolvedClientConfig,
-};
+use crate::backend::{Backend, rpc_error};
+use crate::config::ResolvedClientConfig;
 
 pub async fn serve_stdio_io(
     cfg: &ResolvedClientConfig,
@@ -18,7 +14,7 @@ pub async fn serve_stdio_io(
         if line.trim().is_empty() {
             continue;
         }
-        let response = match serde_json::from_str::<Value>(&line) {
+        let response = match serde_json::from_str(&line) {
             Err(e) => Some(rpc_error(None, -32700, format!("parse error: {e}"))),
             Ok(body) => backend.handle_rpc(body).await,
         };

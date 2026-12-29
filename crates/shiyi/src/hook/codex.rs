@@ -30,7 +30,7 @@ pub(super) fn parse<'a>(event: Option<&'a str>, v: &'a Value) -> Option<Request<
     })
 }
 
-fn render(_: &Backend, req: &Request, result: Delivery) -> Value {
+fn render(_: &mut Backend, req: &Request, result: Delivery) -> Value {
     let name = req.event;
     let output = match result {
         Ok(None) => return json!({}),
