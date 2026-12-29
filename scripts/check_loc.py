@@ -7,7 +7,7 @@ Rules enforced:
 - Every crate under `crates/` must declare an explicit budget.
 - Every test function (`#[test]` / `#[tokio::test]`, in `tests/` or `src/`) must be
   <= MAX_SINGLE_TEST_LOC lines.
-- Test count per crate must be <= 2 + min(prod_loc, prod_budget) // 300.
+- Test count per crate must be <= 2 + prod_budget // 300.
 - Non-test helper/fixture lines in `crates/<crate>/tests/**/*.rs` must be
   <= MAX_TEST_HELPER_LOC lines.
 """
@@ -245,11 +245,6 @@ def find_tests(path: Path) -> tuple[int, list[TestFunction]]:
     return len(raw_lines), tests
 
 
-def dynamic_test_limit(prod_loc: int, prod_budget: int) -> int:
-    effective_loc = min(prod_loc, prod_budget)
-    return TEST_COUNT_BASE + (effective_loc // TEST_COUNT_LOC_STEP)
-
-
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     crates_dir = repo_root / "crates"
@@ -304,7 +299,7 @@ def main() -> int:
             helper_loc += line_count - test_lines
             tests.extend(found)
 
-        max_tests = dynamic_test_limit(prod_loc, prod_budget)
+        max_tests = TEST_COUNT_BASE + prod_budget // TEST_COUNT_LOC_STEP
         max_single = max((t.loc for t in tests), default=0)
 
         print(
@@ -321,8 +316,8 @@ def main() -> int:
 
         if len(tests) > max_tests:
             violations.append(
-                f"{crate}: test count {len(tests)} exceeds dynamic limit {max_tests} "
-                f"(formula: {TEST_COUNT_BASE} + min({prod_loc}, {prod_budget}) // {TEST_COUNT_LOC_STEP})"
+                f"{crate}: test count {len(tests)} exceeds limit {max_tests} "
+                f"(formula: {TEST_COUNT_BASE} + {prod_budget} // {TEST_COUNT_LOC_STEP})"
             )
 
         if helper_loc > MAX_TEST_HELPER_LOC:

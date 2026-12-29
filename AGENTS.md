@@ -5,7 +5,7 @@
   - Crate count: `crates/` must contain strictly 4 crates (`shiyi-proto`, `shiyi-engine`, `shiyi`, `shiyid`).
   - Production Rust source (`crates/<crate>/src/**/*.rs`, measured after `cargo fmt`): `shiyi-proto <= 600`, `shiyi-engine <= 3,000`, `shiyi <= 1,200`, `shiyid <= 1,200`. Every crate under `crates/` must have a declared budget.
   - Every `#[test]` / `#[tokio::test]` function (in `tests/` or `src/`): `<= 160` LOC.
-  - Per-crate test count: `<= 2 + min(actual_prod_loc, prod_budget) // 300` (`shiyi-proto <= 4`, `shiyi-engine <= 12`, `shiyi <= 6`, `shiyid <= 6` at full budget).
+  - Per-crate test count: `<= 2 + prod_budget // 300` (`shiyi-proto <= 4`, `shiyi-engine <= 12`, `shiyi <= 6`, `shiyid <= 6`).
   - Per-crate non-test helper/fixture code in `crates/<crate>/tests/**/*.rs`: `<= 120` LOC.
 - **LOC reduction discipline**:
   - Never raise LOC or test-count thresholds to make `scripts/check_loc.py` pass.

@@ -21,12 +21,11 @@ CI enforces (`docs-sync`) that any push or pull request modifying source files (
 
 ### Test Budgets (Per-Test LOC, Dynamic Count, Helper Cap)
 
-Tests are bounded by per-test size and dynamic per-crate count rather than a flat total, preventing both giant catch-all tests and unbounded low-value test proliferation:
+Each crate has a fixed test count based on its production LOC budget. Reducing production code preserves test capacity.
 
 - **Single test function**: every `#[test]` / `#[tokio::test]` function (across both `tests/` and `src/`) must be `<= 160` LOC.
-- **Test count per crate (dynamic)**: `<= 2 + min(actual_prod_loc, prod_budget) // 300`.
+- **Test count per crate**: `<= 2 + prod_budget // 300`.
   - Under current budgets, maximum counts are: `shiyi-proto <= 4`, `shiyi-engine <= 12`, `shiyi <= 6`, `shiyid <= 6`.
-  - Capping the input at `prod_budget` prevents bloated production code from unlocking extra test slots.
 - **Test helper/fixture code**: non-test lines in `crates/<crate>/tests/**/*.rs` must be `<= 120` LOC per crate to prevent hiding test logic outside `#[test]` bodies.
 
 ### Test Admission Policy
