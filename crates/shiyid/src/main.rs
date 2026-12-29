@@ -43,12 +43,10 @@ struct ServeArgs {
     listen: SocketAddr,
     #[arg(long, env = "SHIYI_DATA_DIR", default_value = "./data")]
     data_dir: PathBuf,
-    #[arg(long, env = "SHIYI_API_TOKEN")]
+    #[arg(long, env = "SHIYI_API_TOKEN", value_parser = non_empty)]
     api_token: Option<String>,
-    #[arg(long, env = "SHIYI_PUBLIC_BASE_URL")]
+    #[arg(long, env = "SHIYI_PUBLIC_BASE_URL", requires = "api_token", value_parser = non_empty)]
     public_base_url: Option<String>,
-    #[arg(long, env = "SHIYI_OAUTH_PASSWORD")]
-    oauth_password: Option<String>,
     #[arg(long, env = "SHIYI_TRUST_PROXY", default_value_t = false)]
     trust_proxy: bool,
     #[arg(long, env = "SHIYI_EMBEDDING_URL")]
@@ -83,17 +81,17 @@ struct AppState {
     embedding_model: Option<String>,
 }
 
-fn non_empty(v: Option<String>) -> Option<String> {
-    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+fn non_empty(value: &str) -> Result<String, &'static str> {
+    match value.trim() {
+        "" => Err("expected a non-empty value"),
+        value => Ok(value.to_owned()),
+    }
 }
 
 #[tokio::main]
 async fn main() {
     match Cli::parse().command {
-        Command::Init => {
-            println!("SHIYI_API_TOKEN={}", random_token("shiyi_live_"));
-            println!("SHIYI_OAUTH_PASSWORD={}", random_token("shiyi_key_"));
-        }
+        Command::Init => println!("SHIYI_API_TOKEN={}", random_token("shiyi_live_")),
         Command::Serve(args) => serve(*args).await,
     }
 }
@@ -106,6 +104,10 @@ async fn serve(a: ServeArgs) {
         );
         std::process::exit(2);
     }
+    let token_hash = a.api_token.as_deref().map(auth::token_hash);
+    let oauth = a.public_base_url.zip(token_hash).map(|(base, hash)| {
+        Arc::new(OAuth::open(&base, hash, a.data_dir.join("oauth-state.json")).expect("init OAuth"))
+    });
     std::fs::create_dir_all(&a.data_dir).expect("create data_dir");
     let embedding = EmbeddingConfig::from_parts(
         a.embedding_url,
@@ -122,19 +124,12 @@ async fn serve(a: ServeArgs) {
         true,
     )
     .expect("open shiyid runtime");
-    let oauth = match (non_empty(a.public_base_url), non_empty(a.oauth_password)) {
-        (Some(base), Some(pass)) => Some(Arc::new(
-            OAuth::open(&base, Arc::from(pass), a.data_dir.join("oauth-state.json"))
-                .expect("init OAuth"),
-        )),
-        _ => None,
-    };
     let (oauth_enabled, inv_on) = (oauth.is_some(), rt.invocations.is_some());
     let embed_label = rt.embedding_model.clone();
     let state = Arc::new(AppState {
         engine: rt.engine,
         invocations: rt.invocations,
-        auth: Arc::new(AuthGuard::new(a.api_token, oauth.clone())),
+        auth: Arc::new(AuthGuard::new(token_hash, oauth.clone())),
         oauth_enabled,
         embedding_model: rt.embedding_model,
     });

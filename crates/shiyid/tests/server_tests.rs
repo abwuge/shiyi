@@ -12,7 +12,6 @@ use tempfile::tempdir;
 use url::Url;
 
 const API_TOKEN: &str = "shiyi_live_test_token_1234567890";
-const OAUTH_PASS: &str = "test-deploy-secret-key";
 
 struct SpawnedServer {
     child: Child,
@@ -45,8 +44,6 @@ async fn start_server(data_dir: &std::path::Path) -> SpawnedServer {
             API_TOKEN,
             "--public-base-url",
             &base_url,
-            "--oauth-password",
-            OAUTH_PASS,
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -148,7 +145,7 @@ async fn oauth_chatgpt_flow_and_refresh_rotation() {
     let start = html.find(marker).unwrap() + marker.len();
     let req_id = html[start..start + html[start..].find('"').unwrap()].to_string();
 
-    // Wrong password returns 401; valid password returns 303 with code.
+    // Only the server API token authorizes the request.
     assert_eq!(
         post_form(
             &srv,
@@ -168,7 +165,7 @@ async fn oauth_chatgpt_flow_and_refresh_rotation() {
         "/oauth/authorize",
         &[
             ("request", &req_id),
-            ("password", OAUTH_PASS),
+            ("password", API_TOKEN),
             ("decision", "approve"),
         ],
     )

@@ -22,6 +22,10 @@ pub struct CallerIdentity {
     pub caller_id: String,
 }
 
+pub fn token_hash(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
+}
+
 pub struct AuthGuard {
     api_token_hash: Option<[u8; 32]>,
     oauth: Option<Arc<OAuth>>,
@@ -29,10 +33,7 @@ pub struct AuthGuard {
 }
 
 impl AuthGuard {
-    pub fn new(api_token: Option<String>, oauth: Option<Arc<OAuth>>) -> Self {
-        let api_token_hash = api_token
-            .filter(|t| !t.trim().is_empty())
-            .map(|t| Sha256::digest(t.as_bytes()).into());
+    pub fn new(api_token_hash: Option<[u8; 32]>, oauth: Option<Arc<OAuth>>) -> Self {
         Self {
             api_token_hash,
             oauth,
@@ -41,11 +42,11 @@ impl AuthGuard {
     }
 
     pub fn authenticate(&self, req: &Request) -> Result<CallerIdentity, Response> {
-        if self.api_token_hash.is_none() && self.oauth.is_none() {
+        let Some(expected) = &self.api_token_hash else {
             return Ok(CallerIdentity {
                 caller_id: "local-open".into(),
             });
-        }
+        };
         let Some(token) = req
             .headers()
             .get(header::AUTHORIZATION)
@@ -57,14 +58,11 @@ impl AuthGuard {
             return Err(self.unauthorized());
         };
 
-        if let Some(expected) = &self.api_token_hash {
-            let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-            if bool::from(digest.ct_eq(expected)) {
-                self.check_rate_limit("api-admin")?;
-                return Ok(CallerIdentity {
-                    caller_id: "api-admin".into(),
-                });
-            }
+        if bool::from(token_hash(token).ct_eq(expected)) {
+            self.check_rate_limit("api-admin")?;
+            return Ok(CallerIdentity {
+                caller_id: "api-admin".into(),
+            });
         }
         if let Some(client_id) = self.oauth.as_deref().and_then(|o| o.accepts(token)) {
             self.check_rate_limit(&client_id)?;

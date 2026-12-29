@@ -42,7 +42,7 @@ const REFRESH_TTL_SECS: u64 = 30 * 24 * 3600;
 pub struct OAuth {
     issuer: String,
     resource: String,
-    password: Arc<str>,
+    token_hash: [u8; 32],
     state_path: PathBuf,
     state: Mutex<FlowState>,
 }
@@ -111,7 +111,7 @@ struct RevokeForm {
 }
 
 impl OAuth {
-    pub fn open(base: &str, password: Arc<str>, state_path: PathBuf) -> std::io::Result<Self> {
+    pub fn open(base: &str, token_hash: [u8; 32], state_path: PathBuf) -> std::io::Result<Self> {
         let issuer = base.trim_end_matches('/').to_owned();
         let resource = format!("{issuer}/mcp");
         let mut persisted: Persisted = match fs::read(&state_path) {
@@ -128,7 +128,7 @@ impl OAuth {
         Ok(Self {
             issuer,
             resource,
-            password,
+            token_hash,
             state_path,
             state: Mutex::new(FlowState {
                 persisted,
@@ -350,7 +350,7 @@ fn consent_page(req_id: &str, redirect_uri: &str, retry: bool) -> Response {
         .origin()
         .ascii_serialization();
     let err = if retry {
-        r#"<div class="error" role="alert">Invalid access key. Try again.</div>"#
+        r#"<div class="error" role="alert">Invalid API token. Try again.</div>"#
     } else {
         ""
     };
@@ -389,7 +389,7 @@ async fn consent(State(oauth): State<Arc<OAuth>>, Form(form): Form<ConsentForm>)
         return err_resp("invalid_request");
     };
     if form.decision == "approve"
-        && !bool::from(form.password.as_bytes().ct_eq(oauth.password.as_bytes()))
+        && !bool::from(crate::auth::token_hash(&form.password).ct_eq(&oauth.token_hash))
     {
         return consent_page(&form.request, &pending.request.redirect_uri, true);
     }

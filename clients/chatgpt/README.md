@@ -7,7 +7,7 @@ Shiyi exposes a Streamable HTTP MCP endpoint with embedded OAuth 2.1 (Dynamic Cl
 Configure `shiyid` with:
 
 - `SHIYI_PUBLIC_BASE_URL=https://shiyi.example.com`
-- `SHIYI_OAUTH_PASSWORD=<deployment-access-key>`
+- `SHIYI_API_TOKEN=<token-from-shiyid-init>`
 - `SHIYI_TRUST_PROXY=true` (behind Caddy/TLS termination)
 
 ## Connect in ChatGPT
@@ -20,7 +20,7 @@ Configure `shiyid` with:
    - `/oauth/register`
    - `/oauth/authorize`
    - `/oauth/token`
-4. Complete the authorization form using the server's `SHIYI_OAUTH_PASSWORD` deployment key.
+4. Enter the server's `SHIYI_API_TOKEN` on the Shiyi authorization page.
 
 ## Recommended Custom Instructions for ChatGPT
 
