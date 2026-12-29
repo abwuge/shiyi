@@ -32,7 +32,7 @@ Release artifacts are published as three dedicated packages on [GitHub Releases]
 
 Run `shiyi update` for either client or `shiyid update` for a native Linux server. The standalone package installs as `shiyi`. If you named the executable `shiyi-local`, run `shiyi-local update`.
 
-The command checks GitHub Releases (including pre-releases), keeps the current client mode, and verifies the archive against `SHA256SUMS.txt` before replacing the running executable on disk. It requires write access to the installation directory and uses `sh`, `curl`, `tar`, and `sha256sum` or `shasum` on Unix, or Windows PowerShell on Windows. Restart long-running MCP and server processes to load the new version.
+Each update downloads and runs the latest installer from the repository’s `main` branch. The installer checks GitHub Releases (including pre-releases), keeps the current client mode, and verifies the archive against `SHA256SUMS.txt` before replacing the running executable on disk. It requires write access to the installation directory and uses `sh`, `curl`, `tar`, and `sha256sum` or `shasum` on Unix, or Windows PowerShell on Windows. Restart long-running MCP and server processes to load the new version.
 
 The command leaves configuration, hooks, and data untouched. Re-run the installer for older binaries without `update`, compatibility migrations, hook refreshes, and Docker deployments.
 

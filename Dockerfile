@@ -15,7 +15,6 @@ RUN mkdir -p crates/shiyi-proto/src crates/shiyi-engine/src crates/shiyi/src cra
 
 ARG SHIYI_VERSION=""
 ENV SHIYI_VERSION=${SHIYI_VERSION}
-COPY scripts/install.sh scripts/install.sh
 COPY crates ./crates
 RUN cargo build --release --locked --offline --bin shiyid \
     && cp target/release/shiyid /usr/local/bin/shiyid

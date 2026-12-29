@@ -100,9 +100,7 @@ async fn main() -> std::io::Result<()> {
             let status = std::process::Command::new("sh")
                 .args([
                     "-c",
-                    include_str!("../../../scripts/install.sh"),
-                    "sh",
-                    "--server",
+                    r#"script=$(curl -fsSL https://raw.githubusercontent.com/abwuge/shiyi/main/scripts/install.sh) && exec sh -c "$script" sh --server"#,
                 ])
                 .env("SHIYI_UPDATE_EXE", std::env::current_exe()?)
                 .status()?;

@@ -1,4 +1,4 @@
-use std::io;
+use std::{io, process::Command};
 
 use clap::{Parser, Subcommand};
 #[cfg(all(unix, feature = "remote"))]
@@ -69,15 +69,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn update() -> io::Result<()> {
     #[cfg(unix)]
-    let (shell, script) = ("sh", include_str!("../../../scripts/install.sh"));
+    let script = r#"script=$(curl -fsSL https://raw.githubusercontent.com/abwuge/shiyi/main/scripts/install.sh) && exec sh -c "$script""#;
     #[cfg(windows)]
-    let (shell, script) = ("powershell", include_str!("../../../scripts/install.ps1"));
-    let mut cmd = std::process::Command::new(shell);
+    let script = "Invoke-RestMethod -UseBasicParsing -ErrorAction Stop https://raw.githubusercontent.com/abwuge/shiyi/main/scripts/install.ps1 | Invoke-Expression";
+    let mut cmd = Command::new(if cfg!(windows) { "powershell" } else { "sh" });
     #[cfg(windows)]
     cmd.args(["-NoProfile", "-NonInteractive"]);
     #[cfg(target_env = "musl")]
     cmd.env("SHIYI_LIBC", "musl");
     cmd.env("SHIYI_UPDATE_EXE", std::env::current_exe()?);
-    cmd.args(["-c", script.trim_start_matches('\u{feff}')]);
+    cmd.args(["-c", script]);
     std::process::exit(cmd.status()?.code().unwrap_or(1));
 }
