@@ -69,9 +69,6 @@ fn clean_hook_query(mut rest: &str) -> String {
         text.push_str(prefix);
         rest = suffix;
     }
-    if text.is_empty() {
-        return rest.trim().into();
-    }
     text.push_str(rest);
     text.trim().into()
 }
@@ -150,9 +147,9 @@ impl Request<'_> {
     }
 }
 
-pub async fn check(host: Host, trust: bool) {
+pub fn check(host: Host, trust: bool) {
     let result = match host {
-        Host::Codex => codex::check(trust).await,
+        Host::Codex => codex::check(trust),
         Host::Antigravity => antigravity::check(),
     };
     match result {
@@ -168,7 +165,7 @@ pub async fn check(host: Host, trust: bool) {
     }
 }
 
-fn expected(template: &str, key: &str) -> io::Result<Vec<(String, [String; 2])>> {
+fn expected(template: &str, key: &str) -> io::Result<Vec<(String, [Value; 2])>> {
     let exe = env::current_exe()?;
     let supported = |s: &&str| !s.contains(['"', '$', '`', '%', '\n', '\r']);
     let Some(path) = exe.to_str().filter(supported) else {
@@ -185,7 +182,11 @@ fn expected(template: &str, key: &str) -> io::Result<Vec<(String, [String; 2])>>
         let group = &groups[0];
         let hook = group.pointer("/hooks/0").unwrap_or(group);
         let cmd = hook["command"].as_str().unwrap();
-        let variants = [plain, &quoted].map(|p| cmd.replacen("shiyi", p, 1));
+        let variants = [plain, &quoted].map(|p| {
+            let mut expected = hook.clone();
+            expected["command"] = json!(cmd.replacen("shiyi", p, 1));
+            expected
+        });
         commands.push((event.clone(), variants));
     }
     Ok(commands)

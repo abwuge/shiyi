@@ -14,6 +14,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$codexDir = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
 $Repo = if ($env:SHIYI_REPO) { $env:SHIYI_REPO } else { 'abwuge/shiyi' }
 $Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
@@ -160,7 +161,6 @@ function Test-AntigravityInstalled {
 }
 
 function Test-CodexInstalled {
-    $codexDir = Join-Path $HOME '.codex'
     $hooksPath = Join-Path $codexDir 'hooks.json'
     if ((Test-Path $hooksPath) -and (Select-String -Path $hooksPath -Pattern 'shiyi(?:\.exe)?(?:\\")? hook' -Quiet)) {
         return $true
@@ -219,7 +219,6 @@ function Configure-Antigravity {
 
 function Configure-Codex {
     param([string]$ShiyiBin, [switch]$AutoUpdate)
-    $codexDir = Join-Path $HOME '.codex'
     New-Item -ItemType Directory -Path $codexDir -Force | Out-Null
     $hooksPath = Join-Path $codexDir 'hooks.json'
     $changed = $false

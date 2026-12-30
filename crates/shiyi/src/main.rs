@@ -55,8 +55,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     let config = || load_client_config(&cli.overrides);
     match cli.cmd {
-        Cmd::Hooks(Hooks::Check { host }) => hook::check(host, false).await,
-        Cmd::Hooks(Hooks::Trust) => hook::check(Host::Codex, true).await,
+        Cmd::Hooks(Hooks::Check { host }) => hook::check(host, false),
+        Cmd::Hooks(Hooks::Trust) => hook::check(Host::Codex, true),
         Cmd::Update => update()?,
         Cmd::Skill => print!("{ORGANIZE_SKILL}"),
         Cmd::Hook { host, event } => hook::run_hook(host, event.as_deref(), &cli.overrides).await,

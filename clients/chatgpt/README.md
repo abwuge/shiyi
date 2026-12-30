@@ -1,8 +1,14 @@
 # ChatGPT Client Setup
 
+## Codex in the ChatGPT desktop app
+
+Run the [Shiyi installer](../../README.md) with `--client codex` (PowerShell `-Client codex`) to configure local hooks and stdio MCP for Codex sessions in ChatGPT. Run `shiyi hooks check` to verify them. These hooks do not run in ordinary ChatGPT conversations.
+
+## ChatGPT conversations
+
 Shiyi exposes a Streamable HTTP MCP endpoint with embedded OAuth 2.1 (Dynamic Client Registration, PKCE S256, and persistent rotating refresh tokens) for ChatGPT Apps and Connectors.
 
-## Server Prerequisites
+### Server Prerequisites
 
 Configure `shiyid` with:
 
@@ -10,7 +16,7 @@ Configure `shiyid` with:
 - `SHIYI_API_TOKEN=<token-from-shiyid-init>`
 - `SHIYI_TRUST_PROXY=true` (behind Caddy/TLS termination)
 
-## Connect in ChatGPT
+### Connect in ChatGPT
 
 1. Open **Settings > Apps & Connectors** (or **Plugins**) and add a custom MCP connector.
 2. Enter the MCP URL: `https://shiyi.example.com/mcp`.
@@ -22,7 +28,7 @@ Configure `shiyid` with:
    - `/oauth/token`
 4. Enter the server's `SHIYI_API_TOKEN` on the Shiyi authorization page.
 
-## Recommended Custom Instructions for ChatGPT
+### Recommended Custom Instructions for ChatGPT
 
 Add this brief instruction in ChatGPT personalization so it uses Shiyi consistently without hook support:
 

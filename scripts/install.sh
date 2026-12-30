@@ -6,6 +6,7 @@ VERSION="${SHIYI_VERSION:-}"
 BIN_DIR="${SHIYI_BIN_DIR:-$HOME/.local/bin}"
 CONFIG_DIR="${SHIYI_CONFIG_DIR:-$HOME/.config/shiyi}"
 LIBC="${SHIYI_LIBC:-auto}"
+codex_dir="${CODEX_HOME:-$HOME/.codex}"
 CLIENT=""
 URL=""
 TOKEN=""
@@ -781,7 +782,6 @@ is_antigravity_installed() {
 }
 
 is_codex_installed() {
-  codex_dir="${HOME}/.codex"
   if [ -f "${codex_dir}/hooks.json" ] && grep -Eq 'shiyi(\\")? hook' "${codex_dir}/hooks.json"; then
     return 0
   fi
@@ -890,7 +890,6 @@ EOF
 
 configure_codex() {
   is_auto="${1:-0}"
-  codex_dir="${HOME}/.codex"
   stage="${TMP_DIR}/codex"
   rm -rf "$stage"
   mkdir -p "$stage" "$codex_dir"

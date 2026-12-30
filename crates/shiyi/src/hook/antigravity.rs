@@ -59,7 +59,7 @@ pub(super) fn check() -> io::Result<Vec<String>> {
     for (event, commands) in expected(TEMPLATE, "shiyi-memory")? {
         let group = &file["shiyi-memory"][&event][0];
         let hook = group.pointer("/hooks/0").unwrap_or(group);
-        if hook["type"] != "command" || !commands.iter().any(|c| hook["command"] == *c) {
+        if hook["type"] != "command" || !commands.iter().any(|c| hook["command"] == c["command"]) {
             pending.push(event);
         }
     }

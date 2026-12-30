@@ -20,7 +20,7 @@
     "shiyi": {
       "loc": 1200,
       "internal": ["shiyi-engine", "shiyi-proto"],
-      "external": ["clap", "reqwest", "serde", "serde_json", "tokio", "url", "uuid", "which"],
+      "external": ["clap", "heck", "reqwest", "serde", "serde_json", "sha2", "tempfile", "tokio", "toml_edit", "url", "uuid"],
       "dev": ["axum", "tempfile"]
     },
     "shiyid": {

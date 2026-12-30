@@ -1,10 +1,8 @@
 use super::*;
-use std::{process::Stdio, time::Duration};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::Command,
-    time::timeout,
-};
+use heck::ToSnakeCase;
+use sha2::{Digest, Sha256};
+use std::{fs, io::Write, path::PathBuf};
+use toml_edit::{DocumentMut, Item, table, value};
 
 const TEMPLATE: &str = include_str!("../../../../clients/codex/hooks.json");
 
@@ -63,79 +61,79 @@ fn tool_error(v: &Value) -> Option<String> {
     pick_str(resp, &["error"]).map(String::from)
 }
 
-const INIT: &[u8] = br#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"shiyi","version":"1"},"capabilities":{"experimentalApi":true}}}
-{"method":"initialized","params":{}}
-"#;
-const LIST: &[u8] = br#"{"id":2,"method":"hooks/list","params":{"cwds":[]}}
-"#;
-
-pub(super) async fn check(trust: bool) -> io::Result<Vec<String>> {
-    timeout(Duration::from_secs(10), inspect(trust)).await?
+fn read(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        result => result,
+    }
 }
 
-async fn inspect(mut trust: bool) -> io::Result<Vec<String>> {
-    let codex = which::which("codex").map_err(io::Error::other)?;
-    let mut child = Command::new(codex)
-        .arg("app-server")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(INIT).await?;
-    stdin.write_all(LIST).await?;
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    while let Some(line) = lines.next_line().await? {
-        let reply: Value = serde_json::from_str(&line)?;
-        if reply["id"] == 3 {
-            if reply["result"]["status"] != "ok" {
-                return Err(io::Error::other("Codex rejected the trust update"));
-            }
-            stdin.write_all(LIST).await?;
-            continue;
-        }
-        if reply["id"] != 2 {
-            continue;
-        }
-        let hooks = reply["result"]["data"][0]["hooks"]
-            .as_array()
-            .ok_or_else(|| io::Error::other("invalid hooks/list response"))?;
-        let mut state = serde_json::Map::new();
-        let mut pending = Vec::new();
-        for (event, commands) in expected(TEMPLATE, "hooks")? {
-            let matching = hooks.iter().filter(|h| {
-                h["enabled"] == true
-                    && h["eventName"]
-                        .as_str()
-                        .is_some_and(|s| s.eq_ignore_ascii_case(&event))
-                    && commands.iter().any(|c| h["command"] == *c)
-            });
-            let ready =
-                |h: &Value| matches!(h["trustStatus"].as_str(), Some("trusted" | "managed"));
-            if matching.clone().any(ready) {
-                continue;
-            }
-            for h in matching {
-                if trust
-                    && h["source"] == "user"
-                    && h["isManaged"] == false
-                    && let (Some(key), Some(hash)) = (h["key"].as_str(), h["currentHash"].as_str())
-                {
-                    state.insert(key.into(), json!({"trusted_hash":hash}));
+pub(super) fn check(trust: bool) -> io::Result<Vec<String>> {
+    let home = env::var_os("CODEX_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::home_dir().map(|h| h.join(".codex")))
+        .ok_or_else(|| io::Error::other("missing Codex home"))?;
+    let path = home.join("hooks.json");
+    let config = home.join("config.toml");
+    let original = read(&config)?;
+    let mut doc = original.parse::<DocumentMut>().map_err(io::Error::other)?;
+    let hooks: Value = match crate::read_json(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Value::Null,
+        result => result?,
+    };
+    let invalid = || io::Error::other("invalid hooks.state in config.toml");
+    let mut pending = vec![];
+    let mut changed = false;
+    for (event, commands) in expected(TEMPLATE, "hooks")? {
+        let label = event.to_snake_case();
+        let mut ready = false;
+        let groups = hooks["hooks"][&event].as_array().into_iter().flatten();
+        for (i, group) in groups.enumerate() {
+            for (j, hook) in group["hooks"].as_array().into_iter().flatten().enumerate() {
+                if group.get("matcher").is_some() || !commands.contains(hook) {
+                    continue;
                 }
+                let key = format!("{}:{label}:{i}:{j}", path.display());
+                let mut state = doc.as_item_mut();
+                for k in ["hooks", "state", &key] {
+                    let parent = state.as_table_mut().ok_or_else(invalid)?;
+                    state = parent.entry(k).or_insert_with(table);
+                }
+                let state = state.as_table_like_mut().ok_or_else(invalid)?;
+                let enabled = state.get("enabled");
+                if enabled.is_some_and(|v| v.as_bool() != Some(true)) {
+                    continue;
+                }
+                // Codex hashes one normalized handler with an explicit async default.
+                let mut identity = json!({"event_name":label, "hooks":[hook]});
+                identity["hooks"][0]["async"] = json!(false);
+                identity.sort_all_objects();
+                let hash = format!("sha256:{:x}", Sha256::digest(identity.to_string()));
+                let trusted = state.get("trusted_hash").and_then(Item::as_str) == Some(&hash);
+                if trust && !trusted {
+                    state.insert("trusted_hash", value(hash));
+                    changed = true;
+                }
+                ready |= trusted || trust;
             }
+        }
+        if !ready {
             pending.push(event);
         }
-        if state.is_empty() {
-            drop(stdin);
-            let _ = timeout(Duration::from_secs(1), child.wait()).await;
-            return Ok(pending);
-        }
-        let request = json!({"id":3,"method":"config/value/write","params":{
-            "keyPath":"hooks.state","mergeStrategy":"upsert","value":state}});
-        stdin.write_all(format!("{request}\n").as_bytes()).await?;
-        trust = false;
     }
-    Err(io::Error::other("Codex closed the connection"))
+    if changed {
+        if config.is_symlink() {
+            return Err(io::Error::other(
+                "Approve hooks in Codex for symlinked config.toml",
+            ));
+        }
+        let mut file = tempfile::NamedTempFile::new_in(&home)?;
+        write!(file, "{doc}")?;
+        if read(&config)? != original {
+            return Err(io::Error::other("config.toml changed. Retry hooks trust"));
+        }
+        file.persist(config)?;
+    }
+    Ok(pending)
 }

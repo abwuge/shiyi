@@ -224,87 +224,57 @@ fn codex_hooks_emit_hook_specific_output_for_boot_prompt_block_and_error() {
             .contains("WAL write lock")
     );
 
-    // A matching event alone cannot establish trust in this binary.
+    use std::fs;
     let bin = env!("CARGO_BIN_EXE_shiyi");
-    let events = [
-        "sessionStart",
-        "userPromptSubmit",
-        "preToolUse",
-        "postToolUse",
-    ];
-    let mut hooks: Vec<_> = events
-        .into_iter()
-        .map(|event| {
-            let name = event[..1].to_uppercase() + &event[1..];
-            json!({"eventName":event, "command":format!("{bin} hook --host codex {name}"),
-                   "enabled":true, "trustStatus":"trusted","source":"user","isManaged":false,
-                   "key":event,"currentHash":"hash"})
-        })
-        .collect();
-    hooks[1]["command"] = json!(format!("\"{bin}\" hook --host codex UserPromptSubmit"));
-    hooks[1]["trustStatus"] = json!("managed");
-    let mock = dir
-        .path()
-        .join(if cfg!(windows) { "codex.cmd" } else { "codex" });
-    let script = if cfg!(windows) {
-        "@set /p init=\r\n@type reply.json"
-    } else {
-        r#"#!/bin/sh
-read -r init; read -r initialized; read -r list
-/bin/cat reply.json
-if read -r write; then
-    echo "$write" > write.json
-    echo '{"id":3,"result":{"status":"ok"}}'
-    read -r list
-    /bin/cat reply.json
-fi"#
-    };
-    std::fs::write(&mock, script).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&mock, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = dir.path().join("config.toml");
+    let path = dir.path().join("hooks.json");
+    let template = include_str!("../../../clients/codex/hooks.json");
+    let mut file: Value = serde_json::from_str(template).unwrap();
+    for (event, groups) in file["hooks"].as_object_mut().unwrap() {
+        groups[0]["hooks"][0]["command"] = json!(format!("\"{bin}\" hook --host codex {event}"));
     }
-    let check = |action, reply: Value, code| {
-        std::fs::write(
-            dir.path().join("reply.json"),
-            format!("{{\"id\":1}}\n{reply}\n"),
-        )
-        .unwrap();
+    let run = |action, code| {
         let out = Command::new(bin)
             .args(["hooks", action])
-            .current_dir(dir.path())
-            .env("PATH", dir.path())
+            .env("CODEX_HOME", dir.path())
+            .env("PATH", "")
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(code), "{out:?}");
         String::from_utf8(out.stdout).unwrap()
     };
-    let response = |hooks: &[Value]| json!({"id":2,"result":{"data":[{"hooks":hooks}]}});
-    check("check", response(&hooks), 0);
-    hooks[0]["enabled"] = json!(false);
-    hooks[1]["trustStatus"] = json!("untrusted");
-    hooks[2]["command"] = json!("other hook --host codex PreToolUse");
-    hooks.pop();
-    let warning = check("check", response(&hooks), 1);
-    for event in events {
-        assert!(warning.to_lowercase().contains(&event.to_lowercase()));
+    fs::write(&path, file.to_string()).unwrap();
+    run("check", 1);
+    assert!(!config.exists());
+    let keep = "# keep this comment\n[hooks.state.other]\ntrusted_hash = 'unchanged'\n";
+    fs::write(&config, keep).unwrap();
+    run("trust", 0);
+    run("check", 0);
+    let saved = fs::read_to_string(&config).unwrap();
+    assert!(saved.contains(keep));
+    assert_eq!(saved.matches("sha256:").count(), 4);
+    let key = |label: &str| format!("{}:{label}:0:0", path.display());
+    let mut doc = saved.parse::<toml_edit::DocumentMut>().unwrap();
+    let states = &mut doc["hooks"]["state"];
+    states[&key("session_start")]["enabled"] = toml_edit::value(false);
+    states[&key("user_prompt_submit")]["trusted_hash"] = toml_edit::value("stale");
+    file["hooks"]["PreToolUse"][0]["hooks"][0]["commandWindows"] = json!("other");
+    file["hooks"]["PostToolUse"][0]["hooks"][0]["command"] = json!("other");
+    fs::write(&path, file.to_string()).unwrap();
+    fs::write(&config, doc.to_string()).unwrap();
+    let warning = run("check", 1);
+    for event in file["hooks"].as_object().unwrap().keys() {
+        assert!(warning.contains(event));
     }
-    #[cfg(unix)]
-    {
-        let file = dir.path().join("write.json");
-        assert!(!file.exists());
-        check("trust", response(&hooks), 1);
-        let write: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-        assert_eq!(
-            write["params"],
-            json!({"keyPath":"hooks.state","mergeStrategy":"upsert",
-            "value":{"userPromptSubmit":{"trusted_hash":"hash"}}})
-        );
-    }
-    check(
-        "check",
-        json!({"id":2, "error":{"message":"unsupported"}}),
-        2,
-    );
+    assert_eq!(fs::read_to_string(&config).unwrap(), doc.to_string());
+    let remaining = run("trust", 1);
+    assert!(!remaining.contains("UserPromptSubmit"));
+    assert_eq!(remaining, run("check", 1));
+    let updated = fs::read_to_string(&config).unwrap();
+    assert!(updated.contains("enabled = false"));
+    assert!(!updated.contains("stale"));
+    assert!(updated.contains(keep));
+    fs::write(&config, "[broken").unwrap();
+    run("trust", 2);
+    assert_eq!(fs::read_to_string(config).unwrap(), "[broken");
 }
