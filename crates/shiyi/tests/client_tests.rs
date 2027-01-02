@@ -86,7 +86,7 @@ async fn client_ledger_deduplicates_sessions_and_enforces_token_budget() {
             },
         )
         .await;
-    assert!(second.delivered_ids.is_empty());
+    assert_eq!(second.delivered_ids, vec![claim_id.clone()]);
 
     let tight_ctx = ResolveContext {
         total_token_budget: Some(2),
@@ -129,7 +129,10 @@ async fn client_ledger_deduplicates_sessions_and_enforces_token_budget() {
     assert_eq!(limited.truncated_ids, ["dynamic"]);
     let mut repeated = plan.clone();
     repeated.required[0].is_boot = false;
-    ledger.pack_plan("mixed", &ctx, EventKind::UserMessage, &repeated, false);
+    let dedup = ledger.pack_plan("mixed", &ctx, EventKind::UserMessage, &repeated, false);
+    assert!(dedup.delivered_ids.is_empty());
+    let reboot = ledger.pack_plan("mixed", &ctx, EventKind::Boot, &plan, false);
+    assert_eq!(reboot.delivered_ids.len(), 2);
     let cached = ledger.cached_boot_plan();
     let offline = ledger.pack_plan("offline", &tight_ctx, EventKind::Boot, &cached, true);
     assert_eq!(offline.delivered_ids, tight.delivered_ids);

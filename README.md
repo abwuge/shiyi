@@ -125,7 +125,7 @@ Both `shiyi hook` and `shiyi mcp` share the same Shiyi client config (`client.js
 
 ### Checking recall
 
-For rules with both `always_boot` and `keywords`, startup ignores the keyword requirement and honors scope and other conditions. By default, Shiyi includes every matching L0 rule. Set `context.l0_token_budget` to limit estimated startup tokens in priority order. The engine and client apply `total_token_budget` and `max_items` only to dynamic recall. If startup skips the rule, a matching prompt can still retrieve it. The client suppresses repeat delivery of the same revision within a session.
+For rules with both `always_boot` and `keywords`, startup ignores the keyword requirement and honors scope and other conditions. By default, Shiyi includes every matching L0 rule. Set `context.l0_token_budget` to limit estimated startup tokens in priority order. The engine and client apply `total_token_budget` and `max_items` only to dynamic recall. If startup skips the rule, a matching prompt can still retrieve it. The client suppresses repeat delivery of the same revision within a session and resets that session cache on `SessionStart` so restarted or retried sessions still receive boot rules.
 
 `memory_audit` reports estimated L0 usage in `boot_tokens_used`. The default `boot_token_budget` is `null`.
 

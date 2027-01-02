@@ -92,8 +92,10 @@ impl ClientLedgerState {
             self.update_tool_rules(&ctx.scope.namespace, plan.change_seq, rules);
         }
         let delivered = self.sessions.entry(session_id.into()).or_default();
-        let (mut lines, mut delivered_ids, mut truncated_ids) =
-            (Vec::new(), Vec::new(), Vec::new());
+        if event_kind == EventKind::Boot {
+            delivered.clear();
+        }
+        let (mut lines, mut delivered_ids, mut truncated_ids) = (vec![], vec![], vec![]);
         for item in plan.required.iter().chain(&plan.suggestions) {
             if item.is_boot && !stale_cache {
                 self.cached_items
@@ -170,8 +172,7 @@ impl ClientLedgerState {
     }
 
     pub fn tool_rules_fresh(&self, ns: &str, ttl_ms: u64) -> bool {
-        self.tool_rules_seq
-            .is_some_and(|s| s >= self.last_change_seq)
+        self.tool_rules_seq >= Some(self.last_change_seq)
             && self.tool_rules_ns == ns
             && self.tool_rules_synced_ms > 0
             && now_ms().saturating_sub(self.tool_rules_synced_ms) < ttl_ms
