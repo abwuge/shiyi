@@ -96,8 +96,14 @@ jobs:
           python3 -m py_compile .github/scripts/release_notes.py scripts/check_loc.py scripts/check_dependencies.py
           pwsh -NoProfile -Command '
             foreach ($f in @("scripts/install.ps1") + (Get-ChildItem migrations -Recurse -Filter migrate.ps1 | ForEach-Object { $_.FullName })) {
+              $path = (Resolve-Path $f).ProviderPath
+              $bytes = [System.IO.File]::ReadAllBytes($path)
+              if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+                Write-Error "${f}: UTF-8 BOM breaks in-memory irm | iex and ScriptBlock.Create in Windows PowerShell 5.1"
+                exit 1
+              }
               $errors = $null
-              [void][System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$null, [ref]$errors)
+              [void][System.Management.Automation.Language.Parser]::ParseInput([System.Text.Encoding]::UTF8.GetString($bytes), $path, [ref]$null, [ref]$errors)
               if ($errors -and $errors.Count -gt 0) {
                 $errors | ForEach-Object { Write-Error "${f}: $_" }
                 exit 1

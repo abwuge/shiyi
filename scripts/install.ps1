@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [string]$Version = $(if ($env:SHIYI_VERSION) { $env:SHIYI_VERSION } else { '' }),
     [string]$BinDir = $(if ($env:SHIYI_BIN_DIR) { $env:SHIYI_BIN_DIR } else { Join-Path $HOME '.local\bin' }),
@@ -351,7 +351,7 @@ function Invoke-UpgradeStop {
         $env:SHIYI_HOP_DEPTH = [string]($hopDepth + 1)
         $env:SHIYI_BIN_DIR = $BinDir
         $env:SHIYI_CONFIG_DIR = $ConfigDir
-        & $stopScript -Version $StopTag
+        & ([scriptblock]::Create([System.IO.File]::ReadAllText((Resolve-Path $stopScript).ProviderPath))) -Version $StopTag
     } finally {
         $env:SHIYI_HOP_DEPTH = $prevDepth
         $env:SHIYI_BIN_DIR = $prevBin
@@ -400,7 +400,7 @@ function Invoke-Migrations {
                 $env:SHIYI_CONFIG_DIR = $ConfigDir
                 $env:SHIYI_FROM_VERSION = $FromVer
                 $env:SHIYI_TO_VERSION = $ToVer
-                & $migScript
+                & ([scriptblock]::Create([System.IO.File]::ReadAllText((Resolve-Path $migScript).ProviderPath)))
             }
         }
     }
@@ -499,8 +499,8 @@ try {
         Write-Host "Downloading Shiyi $tag ($target)..."
         $archivePath = Join-Path $tmpDir $archiveName
         $sumsPath = Join-Path $tmpDir 'SHA256SUMS.txt'
-        Invoke-WebRequest -Uri "$baseUrl/$archiveName" -OutFile $archivePath
-        Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS.txt" -OutFile $sumsPath
+        Invoke-WebRequest -Uri "$baseUrl/$archiveName" -OutFile $archivePath -UseBasicParsing
+        Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS.txt" -OutFile $sumsPath -UseBasicParsing
         Verify-Checksum -ArchiveName $archiveName -ArchivePath $archivePath -SumsPath $sumsPath
 
         $extractDir = Join-Path $tmpDir 'extract'

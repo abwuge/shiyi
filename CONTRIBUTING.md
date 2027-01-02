@@ -25,6 +25,10 @@ Hook adapters in `shiyi` translate host payloads into `ResolveEvent`, including 
 
 CI enforces (`docs-sync`) that any push or pull request modifying source files (`crates/`, `scripts/`, `clients/`, `migrations/`, `Cargo.toml`, or `Dockerfile`, excluding `*.md`) also updates at least one Markdown (`*.md`) file so documentation stays aligned with code changes.
 
+### PowerShell Scripts
+
+Keep PowerShell scripts (`scripts/install.ps1` and `migrations/*/migrate.ps1`) encoded as UTF-8 without a BOM. Windows PowerShell 5.1 retains a leading UTF-8 BOM when downloading scripts with `Invoke-RestMethod` (`irm`), which causes `[scriptblock]::Create(...)` and `Invoke-Expression` (`iex`) to fail parsing `[CmdletBinding()]` and `param(...)`. CI verifies that all PowerShell scripts have no BOM and parse cleanly with `Parser::ParseInput`.
+
 ### Test Admission Policy
 
 - Add a test only for a public contract, security/governance boundary, or concrete bug regression. Do not add standalone tests for private helpers, trivial defaults, or branches already exercised by integration flows.
