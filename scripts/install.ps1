@@ -131,6 +131,66 @@ function Detect-BinaryMode {
     return ''
 }
 
+function Get-BlockedExecutionReason {
+    param([System.Exception]$Exception)
+    $ex = $Exception
+    while ($null -ne $ex) {
+        if ($ex -is [System.ComponentModel.Win32Exception]) {
+            switch ($ex.NativeErrorCode) {
+                4551 { return 'app_control' }
+                1260 { return 'group_policy' }
+                225  { return 'antivirus' }
+            }
+        }
+        $msg = [string]$ex.Message
+        if ($msg -match 'Application Control|Code Integrity') { return 'app_control' }
+        if ($msg -match 'blocked by group policy') { return 'group_policy' }
+        if ($msg -match 'virus or potentially unwanted') { return 'antivirus' }
+        $ex = $ex.InnerException
+    }
+    return ''
+}
+
+function Invoke-Shiyi {
+    param(
+        [string]$ExePath,
+        [string[]]$Arguments
+    )
+    try {
+        & $ExePath @Arguments
+    } catch {
+        $reason = Get-BlockedExecutionReason -Exception $_.Exception
+        if ($reason) {
+            $detail = switch ($reason) {
+                'app_control' {
+                    @(
+                        "Windows Application Control blocked '$ExePath' (prebuilt Shiyi Windows binaries are currently unsigned; no code-signing certificate has been obtained yet).",
+                        "On Windows 11, Smart App Control blocks unsigned executables and does not support per-app or Defender exclusions.",
+                        "Options:",
+                        "  - Personal PC: open Windows Security -> App & browser control -> Smart App Control settings and turn it Off, then re-run this installer to complete setup.",
+                        "  - Managed/work PC: ask your IT administrator to allowlist '$ExePath' in App Control / WDAC policy, then re-run this installer.",
+                        "  - Alternative: build from source locally or run the Linux client inside WSL."
+                    ) -join "`n"
+                }
+                'group_policy' {
+                    @(
+                        "Windows Group Policy / AppLocker blocked '$ExePath' (prebuilt Shiyi Windows binaries are currently unsigned; no code-signing certificate has been obtained yet).",
+                        "Ask your system administrator to allowlist '$ExePath' (or build from source / run the Linux client inside WSL), then re-run this installer to complete setup."
+                    ) -join "`n"
+                }
+                'antivirus' {
+                    @(
+                        "Windows security / antivirus blocked '$ExePath' (prebuilt Shiyi Windows binaries are currently unsigned; no code-signing certificate has been obtained yet).",
+                        "Allow '$ExePath' in your security settings (the archive SHA-256 checksum was already verified against SHA256SUMS.txt), then re-run this installer to complete setup."
+                    ) -join "`n"
+                }
+            }
+            throw $detail
+        }
+        throw
+    }
+}
+
 function Detect-InstalledVersion {
     $v = Detect-BinaryVersion -ExePath (Join-Path $BinDir 'shiyi.exe')
     if ($v) { return $v }
@@ -196,7 +256,9 @@ function Configure-Antigravity {
     } | ConvertTo-Json -Depth 8) + "`n"
     if (Write-Utf8FileIfChanged -Path (Join-Path $pluginDir 'hooks.json') -Content $hooksJson) { $changed = $true }
 
-    $skillText = ((& $ShiyiBin skill) -join "`n") + "`n"
+    $skillLines = Invoke-Shiyi -ExePath $ShiyiBin -Arguments @('skill')
+    if ($LASTEXITCODE -ne 0) { throw "'$ShiyiBin skill' exited with code $LASTEXITCODE" }
+    $skillText = ($skillLines -join "`n") + "`n"
     if (Write-Utf8FileIfChanged -Path (Join-Path $pluginDir 'skills\shiyi-memory-organize\SKILL.md') -Content $skillText) { $changed = $true }
 
     $serverCfg = [ordered]@{
@@ -246,7 +308,9 @@ function Configure-Codex {
     }
 
     $skillDir = Join-Path $codexDir 'skills\shiyi-memory-organize'
-    $skillText = ((& $ShiyiBin skill) -join "`n") + "`n"
+    $skillLines = Invoke-Shiyi -ExePath $ShiyiBin -Arguments @('skill')
+    if ($LASTEXITCODE -ne 0) { throw "'$ShiyiBin skill' exited with code $LASTEXITCODE" }
+    $skillText = ($skillLines -join "`n") + "`n"
     if (Write-Utf8FileIfChanged -Path (Join-Path $skillDir 'SKILL.md') -Content $skillText) {
         $changed = $true
         if (-not $AutoUpdate) {
@@ -283,14 +347,14 @@ function Configure-Codex {
 
 function Confirm-CodexHooks {
     param([string]$ShiyiBin)
-    & $ShiyiBin hooks check
+    Invoke-Shiyi -ExePath $ShiyiBin -Arguments @('hooks', 'check')
     if ($LASTEXITCODE -ne 1) { return }
     if ($env:CI -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
         Write-Host 'Run shiyi hooks trust to approve the installed Shiyi commands.'
         return
     }
     if ((Read-Host "Trust Codex hooks for ${ShiyiBin}? [y/N]") -in 'y', 'yes') {
-        & $ShiyiBin hooks trust
+        Invoke-Shiyi -ExePath $ShiyiBin -Arguments @('hooks', 'trust')
     }
 }
 
@@ -533,6 +597,10 @@ try {
             } finally {
                 Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
             }
+            Invoke-Shiyi -ExePath $shiyiBin -Arguments @('--version') | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "'$shiyiBin --version' exited with code $LASTEXITCODE"
+            }
             Write-Host "Updated $shiyiBin to $tag. Restart running processes to use it."
             return
         }
@@ -630,6 +698,11 @@ try {
         } elseif ($Token) {
             Write-Warning "Token was provided without -Url and no saved URL exists in $cfgPath; token was not written."
         }
+    }
+
+    Invoke-Shiyi -ExePath $shiyiBin -Arguments @('--version') | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "'$shiyiBin --version' exited with code $LASTEXITCODE"
     }
 
     if ($Client -eq 'antigravity') {

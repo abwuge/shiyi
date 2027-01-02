@@ -90,6 +90,8 @@ Install and configure a hook client (`-Client antigravity` or `-Client codex`) o
   -Local
 ```
 
+Prebuilt release binaries are currently unsigned (no code-signing certificate has been obtained yet); archive integrity is verified against `SHA256SUMS.txt`. On Windows 11, Smart App Control blocks unsigned executables (`An Application Control policy has blocked this file`) and does not support per-app or Microsoft Defender exclusions. Turn off Smart App Control in Windows Security -> App & browser control -> Smart App Control settings, ask IT to allowlist `shiyi.exe` on managed devices, build from source, or run the Linux client in WSL, then re-run the installer to finish setup. On macOS, if Gatekeeper blocks a manually downloaded binary, clear quarantine with `xattr -d com.apple.quarantine ~/.local/bin/shiyi`.
+
 <details>
 <summary>Server environment options (Docker, reverse proxy, and optional embeddings)</summary>
 
